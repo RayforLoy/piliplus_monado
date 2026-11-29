@@ -106,6 +106,8 @@ public final class VrHudRenderer {
     // Settings card geometry: outer [16..1008] x [12..428], inner rails [40..984]
     private static final float SET_INNER_L = 40f;
     private static final float SET_INNER_R = 984f;
+    private static final float SETTINGS_TABS_RIGHT = 724f;
+    private final RectF depthPreviewButton = new RectF(736f, 22f, 922f, 62f);
     private static final float ROW_X0 = 180f;
     private static final float ROW_X1 = 984f;
     private static final float ROW_GAP = 10f;
@@ -657,7 +659,7 @@ public final class VrHudRenderer {
     }
 
     private void drawRowLabel(Canvas c, String label, float x, float cy) {
-        textPaint.setTextSize(16f);
+        textPaint.setTextSize(18f);
         textPaint.setColor(0xFFDCE1EC);
         textPaint.setTextAlign(Paint.Align.LEFT);
         Paint.FontMetrics fm = textPaint.getFontMetrics();
@@ -687,7 +689,9 @@ public final class VrHudRenderer {
             int stereoArrangement,
             int aiEdgeEnhanceIdx,
             boolean sbsUncompressed,
-            boolean defaultPassthrough) {
+            boolean defaultPassthrough,
+            boolean depthPreviewAvailable,
+            boolean showingDepth) {
 
         if (settingsBitmap == null || settingsBitmap.isRecycled()) {
             settingsBitmap = Bitmap.createBitmap(SETTINGS_W, SETTINGS_H, Bitmap.Config.ARGB_8888);
@@ -699,13 +703,12 @@ public final class VrHudRenderer {
         RectF card = new RectF(16f, 12f, 1008f, 428f);
         drawSquircleCard(c, card, 26f);
 
-        // --- 1. Apple Segmented Control Tabs (4 separated categories) + Close Squircle ---
-        RectF segTrack = new RectF(SET_INNER_L, 22f, 922f, 62f);
+        RectF segTrack = new RectF(SET_INNER_L, 22f, SETTINGS_TABS_RIGHT, 62f);
         addSquirclePath(scratchPath, segTrack, 13f);
         c.drawPath(scratchPath, segTrackBgPaint);
         c.drawPath(scratchPath, optBorderPaint);
 
-        String[] tabs = {"📺 画面设置", "💬 弹幕字幕", "🎬 视频3D/全景", "✨ AI 3D"};
+        String[] tabs = {"画面设置", "弹幕字幕", "视频 3D / 全景", "AI 3D"};
         float segPad = 4f;
         float segGap = 6f;
         float tabW = (segTrack.width() - segPad * 2f - segGap * 3f) / 4f;
@@ -718,12 +721,16 @@ public final class VrHudRenderer {
             if (isTabSel) {
                 c.drawPath(scratchPath, optActivePaint);
             }
-            textPaint.setTextSize(14.5f);
+            textPaint.setTextSize(18f);
             textPaint.setColor(isTabSel ? 0xFF101319 : 0xFFD4D9E3);
             textPaint.setTextAlign(Paint.Align.CENTER);
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             c.drawText(tabs[i], tr.centerX(), tabY - (fm.ascent + fm.descent) * 0.5f, textPaint);
         }
+
+        drawOptionPill(c, depthPreviewButton.left, depthPreviewButton.centerY(),
+                depthPreviewButton.width(), depthPreviewButton.height(), 12f,
+                showingDepth ? "返回原画" : "查看深度图", showingDepth, depthPreviewAvailable);
 
         // Close [X] squircle flush with SET_INNER_R
         RectF closeBtn = new RectF(934f, 22f, SET_INNER_R, 62f);
@@ -947,7 +954,7 @@ public final class VrHudRenderer {
             c.drawPath(scratchPath, optBorderPaint);
         }
 
-        float size = 14.5f;
+        float size = 17f;
         textPaint.setTextSize(size);
         float textW = textPaint.measureText(label);
         float availW = Math.max(24f, w - 16f);
@@ -971,9 +978,13 @@ public final class VrHudRenderer {
             return true;
         }
 
-        // 2. Category Tabs (4 segmented controls spanning [40..922])
-        if (py >= 16f && py <= 68f && px >= SET_INNER_L && px <= 922f) {
-            float tabSpan = 922f - SET_INNER_L;
+        if (depthPreviewButton.contains(px, py)) {
+            activity.toggleDepthPreviewFromSettings();
+            return true;
+        }
+
+        if (py >= 16f && py <= 68f && px >= SET_INNER_L && px <= SETTINGS_TABS_RIGHT) {
+            float tabSpan = SETTINGS_TABS_RIGHT - SET_INNER_L;
             int tabIdx = Math.max(0, Math.min(3, (int) (((px - SET_INNER_L) / tabSpan) * 4f)));
             activity.setSettingsTab(tabIdx);
             return true;

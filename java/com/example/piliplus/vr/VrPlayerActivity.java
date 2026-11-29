@@ -112,6 +112,7 @@ public final class VrPlayerActivity extends Activity implements Runnable {
     private boolean resBadgeShown = false;
     private boolean exited = false;
     private int stereoMode = 0; // 0=2D, 1=SBS, 2=OU, 3=Synthetic 3D
+    private boolean depthPreviewActive;
     private int synth3dLevel = 1; // 1=Weak, 2=Medium, 3=Strong
     private boolean isHudVisible = true;
     // Intro curtain: freeze the first video frame behind two parting panels
@@ -1194,7 +1195,9 @@ public final class VrPlayerActivity extends Activity implements Runnable {
                     stereoArrangement,
                     aiEdgeEnhanceIdx,
                     sbsUncompressed,
-                    defaultPassthrough);
+                    defaultPassthrough,
+                    canPreviewDepth(),
+                    isShowDepthActive());
             xr.setSettingsBitmap(bmp);
             xr.setSettingsVisible(true);
         } catch (Throwable t) {
@@ -1973,6 +1976,7 @@ public final class VrPlayerActivity extends Activity implements Runnable {
 
     private void syncAiDepth() {
         alignPanelRate();
+        syncShowDepth();
         if (zipDepthSource == null) {
             if (xr == null) return;
             startZipDepthAsync();
@@ -1985,7 +1989,6 @@ public final class VrPlayerActivity extends Activity implements Runnable {
             zipDepthSource.onEnvironmentChanged();
         }
         applyAiResourcePolicy(active);
-        syncShowDepth();
         Log.i(TAG, "AI depth source: " + (active ? "ZipDepth" : "stock heuristic"));
     }
 
@@ -2060,21 +2063,39 @@ public final class VrPlayerActivity extends Activity implements Runnable {
         handler.postDelayed(zipDepthDelayRunnable, 400);
     }
 
-    /**
-     * Greyscale/heat-map depth debug view. Only meaningful while synthetic 3D in cinema mode
-     * is producing a depth texture; in panoramas or 2D/SBS/OU there is no depth map to show.
-     */
+    private boolean canPreviewDepth() {
+        return projectionMode == 0 && (stereoMode == 0 || stereoMode == 3);
+    }
+
     private boolean isShowDepthActive() {
-        return VrState.showDepthMap && stereoMode == 3 && projectionMode == 0;
+        return canPreviewDepth() && (depthPreviewActive || (stereoMode == 3 && VrState.showDepthMap));
     }
 
     private void syncShowDepth() {
+        if (!canPreviewDepth()) depthPreviewActive = false;
         boolean show = isShowDepthActive();
         try {
             AiDepthNative.setShowDepth(show);
         } catch (Throwable t) {
             Log.w(TAG, "setShowDepth failed", t);
         }
+    }
+
+    void toggleDepthPreviewFromSettings() {
+        if (!canPreviewDepth()) {
+            showVrOsd("深度图可在普通巨幕和 AI 合成 3D 中查看");
+            return;
+        }
+        depthPreviewActive = !isShowDepthActive();
+        if (!depthPreviewActive && stereoMode == 3 && VrState.showDepthMap) {
+            VrState.showDepthMap = false;
+            saveShowDepthPref(false);
+        }
+        syncShowDepth();
+        settingsOpen = false;
+        Log.i(TAG, "Cinema depth preview=" + depthPreviewActive + ", stereo=" + stereoMode);
+        showVrOsd(depthPreviewActive ? "深度图 · 近红远蓝" : "已回到原画");
+        updateHud();
     }
 
     private void saveShowDepthPref(boolean on) {
@@ -2088,6 +2109,7 @@ public final class VrPlayerActivity extends Activity implements Runnable {
 
     /** Settings-card / long-press Y toggle for the depth-map debug view. */
     public void setShowDepthFromSettings(boolean on) {
+        depthPreviewActive = false;
         if (on) {
             if (projectionMode != 0) {
                 VrState.showDepthMap = false;

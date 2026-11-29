@@ -539,7 +539,7 @@ private:
 	// Devolve false quando nao ha o que compor; so entao a camada e omitida.
 	// Nao recebe ScreenParams: o painel tem posicao fixa, independente da tela.
 	bool UpdateHudLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos);
-	bool UpdateSettingsLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos);
+	bool UpdateSettingsLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const XrVector3f &recenter_pos);
 	bool CreateSettingsSwapchain();
 	bool UpdateOsdLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos);
 	bool InitResSwapchain();

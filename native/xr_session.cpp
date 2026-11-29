@@ -52,18 +52,11 @@ constexpr int32_t kCursorSize = 64;
 constexpr float kHudDistance = 1.45f;
 constexpr float kHudWidth1M = 0.88f;
 constexpr float kHudHeightOffset = -0.3f;
-// HUD / settings / OSD overlays are pinned at a FIXED distance, so their
-// apparent size no longer changes when the virtual screen is pushed away or
-// pulled closer. kFixedSettingsW keeps the settings card at exactly the same
-// angular width it had with the default 2.5 m screen (old settings_dist 2.3 m),
-// so nothing changes visually until the user actually moves the screen.
+// Keep control panels legible as the video changes size or moves.
 constexpr float kFixedUiDist = 1.4f;
-constexpr float kFixedSettingsW = 0.95f * kFixedUiDist / 2.3f;
-// The settings card sits above the video's top edge. kSettingsUpExtra is
-// measured from that edge to the card's centre and keeps a little breathing
-// room above the picture. The raycast hit test uses the same constant so the
-// visible card and its hit box stay aligned.
-constexpr float kSettingsUpExtra = 0.19f;
+constexpr float kSettingsWidthMetres = 0.8f * kFixedUiDist;
+constexpr float kSettingsHeightMetres = kSettingsWidthMetres * (float)kSettingsHeight / (float)kSettingsWidth;
+constexpr float kSettingsPitchOffset = 0.15f;
 
 XrQuaternionf QuatFromYaw(float yaw)
 {
@@ -1161,7 +1154,21 @@ void XrVideoSession::SetSettingsBitmap(const uint8_t *pixels, int32_t width, int
 	settings_dirty_count_.store((int)std::max((size_t)3, settings_images_.size()));
 }
 
-bool XrVideoSession::UpdateSettingsLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos)
+static XrPosef PoseOnScreenAxes(float yaw, float pitch, const XrVector3f &origin,
+		float local_y, float distance)
+{
+	const XrQuaternionf orientation = QuatFromYawPitch(yaw, pitch);
+	const XrVector3f offset = RotateVector(orientation, {0.0f, local_y, -distance});
+	return {orientation, {origin.x + offset.x, origin.y + offset.y, origin.z + offset.z}};
+}
+
+static XrPosef SettingsPose(float yaw, float pitch, const XrVector3f &origin)
+{
+	return PoseOnScreenAxes(yaw, pitch + kSettingsPitchOffset, origin, 0.0f, kFixedUiDist);
+}
+
+bool XrVideoSession::UpdateSettingsLayer(XrCompositionLayerQuad &layer, float yaw, float pitch,
+		const XrVector3f &recenter_pos)
 {
 	if(settings_swapchain_ == XR_NULL_HANDLE || settings_images_.empty())
 		return false;
@@ -1209,24 +1216,8 @@ bool XrVideoSession::UpdateSettingsLayer(XrCompositionLayerQuad &layer, float ya
 	layer.subImage.imageRect.extent = XrExtent2Di{kSettingsWidth, kSettingsHeight};
 	layer.subImage.imageArrayIndex = 0;
 
-	float half_v_angle = std::atan(std::tan(params.centralAngle * 0.5f) / std::max(0.2f, params.aspectRatio));
-	float height_angle = (params.radius > 0.1f) ? std::atan2(params.heightOffset, params.radius) : 0.0f;
-	float up_angle = half_v_angle + kSettingsUpExtra;
-	float settings_pitch = pitch + height_angle + up_angle;
-	const float settings_dist = kFixedUiDist;
-
-	const float settings_w = kFixedSettingsW;
-	float settings_h = settings_w * (float)kSettingsHeight / (float)kSettingsWidth;
-	layer.size = XrExtent2Df{settings_w, settings_h};
-
-	float cos_p = std::cos(settings_pitch);
-	float sin_p = std::sin(settings_pitch);
-	layer.pose.orientation = QuatFromYawPitch(yaw, settings_pitch);
-	layer.pose.position = XrVector3f{
-		recenter_pos.x - std::sin(yaw) * cos_p * settings_dist,
-		recenter_pos.y + sin_p * settings_dist,
-		recenter_pos.z - std::cos(yaw) * cos_p * settings_dist
-	};
+	layer.size = {kSettingsWidthMetres, kSettingsHeightMetres};
+	layer.pose = SettingsPose(yaw, pitch, recenter_pos);
 	return true;
 }
 
@@ -1241,14 +1232,6 @@ void XrVideoSession::SetHudBitmap(const uint8_t *pixels, int32_t width, int32_t 
 		CopyCanvasBitmap(hud_pixels_, pixels, width, height, !image_layout_supported_);
 	}
 	hud_dirty_count_.store((int)std::max((size_t)3, hud_images_.size()));
-}
-
-static XrPosef PoseOnScreenAxes(float yaw, float pitch, const XrVector3f &origin,
-		float local_y, float distance)
-{
-	const XrQuaternionf orientation = QuatFromYawPitch(yaw, pitch);
-	const XrVector3f offset = RotateVector(orientation, {0.0f, local_y, -distance});
-	return {orientation, {origin.x + offset.x, origin.y + offset.y, origin.z + offset.z}};
 }
 
 struct HudGeometry
@@ -2424,24 +2407,12 @@ int XrVideoSession::UpdatePointerRay(int slot, float ox, float oy, float oz, flo
 	const bool hud_vis = hud_visible_.load();
 	const bool set_vis = settings_visible_.load();
 
-	// 0. Check intersection with upper Settings Quad when Settings is open
+	// The settings card is drawn over the video and gets the first hit test.
 	if(set_vis)
 	{
-		float half_v_angle = std::atan(std::tan(params.centralAngle * 0.5f) / std::max(0.2f, params.aspectRatio));
-		float height_angle = (params.radius > 0.1f) ? std::atan2(params.heightOffset, params.radius) : 0.0f;
-		float up_angle = half_v_angle + kSettingsUpExtra;
-		float settings_pitch = total_pitch + height_angle + up_angle;
-		const float settings_dist = kFixedUiDist;
-		float cos_set_p = std::cos(settings_pitch);
-		float sin_set_p = std::sin(settings_pitch);
-		XrQuaternionf settings_ori = QuatFromYawPitch(total_yaw, settings_pitch);
-		XrVector3f settings_pos{
-			recenter_pos.x - std::sin(total_yaw) * cos_set_p * settings_dist,
-			recenter_pos.y + sin_set_p * settings_dist,
-			recenter_pos.z - std::cos(total_yaw) * cos_set_p * settings_dist
-		};
-		const float set_w = kFixedSettingsW;
-		float set_h = set_w * (float)kSettingsHeight / (float)kSettingsWidth;
+		const XrPosef settings = SettingsPose(total_yaw, total_pitch, recenter_pos);
+		const auto &settings_ori = settings.orientation;
+		const auto &settings_pos = settings.position;
 
 		XrVector3f p_set = RotateByInverse(settings_ori, XrVector3f{ox - settings_pos.x, oy - settings_pos.y, oz - settings_pos.z});
 		XrVector3f d_set = RotateByInverse(settings_ori, XrVector3f{dx, dy, dz});
@@ -2452,8 +2423,8 @@ int XrVideoSession::UpdatePointerRay(int slot, float ox, float oy, float oz, flo
 			{
 				float hx = p_set.x + t * d_set.x;
 				float hy = p_set.y + t * d_set.y;
-				float u = (hx / set_w) + 0.5f;
-				float v = 0.5f - (hy / set_h);
+				float u = (hx / kSettingsWidthMetres) + 0.5f;
+				float v = 0.5f - (hy / kSettingsHeightMetres);
 				if(u >= -0.03f && u <= 1.03f && v >= -0.03f && v <= 1.03f)
 				{
 					if(surface_distance) *surface_distance = t;
@@ -5538,7 +5509,7 @@ void XrVideoSession::RenderFrame()
 		}
 		float total_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
 		float total_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
-		if(UpdateSettingsLayer(settings_layer, total_yaw, total_pitch, params, set_recenter_pos))
+		if(UpdateSettingsLayer(settings_layer, total_yaw, total_pitch, set_recenter_pos))
 		{
 			if(image_layout_supported_)
 			{

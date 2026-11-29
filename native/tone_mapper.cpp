@@ -1853,14 +1853,22 @@ bool ToneMapper::RenderPrepared(GLuint target, int32_t width, int32_t height, bo
 		~ScopedGpuTimer() { if(active && tm) tm->EndGpuTimerFromGuard(); }
 	} gpuTimerGuard{this, gpuTimerStarted};
 
-	if(stereo_mode_ == 1 && fresh)
+	const bool showDepth = ShowDepth();
+	const bool synth3d = stereo_mode_ == 1;
+	const bool refreshDepthPreview = showDepth && (!last_rendered_show_depth_
+			|| last_rendered_stereo_ != stereo_mode_
+			|| last_rendered_w_ != width || last_rendered_h_ != height);
+	if((fresh && (synth3d || showDepth)) || refreshDepthPreview)
 	{
-		// AI depth replaces the heuristic pass only when a model result is
-		// ready; otherwise AiFrameStep() runs the stock RenderDepth() itself.
-		if(ai_mode_.load())
+		// A paused 2D frame also needs a depth pass when the preview opens.
+		if(synth3d && AiDepthEnabled())
 			AiFrameStep(matrix, width, height);
 		else
+		{
+			if(refreshDepthPreview && !synth3d)
+				depth_has_prev_ = false;
 			RenderDepth(matrix, width, height);
+		}
 	}
 
 	bilateral_ready_ = false;
@@ -1944,7 +1952,7 @@ bool ToneMapper::RenderPrepared(GLuint target, int32_t width, int32_t height, bo
 		last_rendered_curtain_ = CurtainActive();
 		last_rendered_pq_ = pq;
 		last_rendered_ai_ = (stereo_mode_ == 1 && ai_mode_.load());
-		last_rendered_show_depth_ = show_depth_.load();
+		last_rendered_show_depth_ = showDepth;
 		last_rendered_stereo_ = stereo_mode_;
 		last_rendered_strength_ = stereo_strength_;
 		last_rendered_conv_ = convergence_;
@@ -2085,15 +2093,16 @@ void ToneMapper::UploadCommonUniforms(int32_t eyeWidth, int32_t eyeHeight, bool 
 	glUniform1f(loc_stereo_strength_, stereo_strength_);
 	glUniform1f(loc_convergence_, convergence_);
 
-	const bool useBilat = AiDepthEnabled() && bilateral_ready_ && bilateral_tex_ != 0;
-	const bool depthInAlpha = AiDepthEnabled() && !useBilat;
+	const bool showDepth = ShowDepth();
+	const bool useAiDepth = stereo_mode_ == 1 && AiDepthEnabled();
+	const bool useBilat = useAiDepth && bilateral_ready_ && bilateral_tex_ != 0;
+	const bool depthInAlpha = useAiDepth && !useBilat;
 	glUniform1f(loc_ai_depth_, (useBilat && offset_ready_) ? 1.0f : 0.0f);
 	glUniform1f(loc_depth_in_alpha_, depthInAlpha ? 1.0f : 0.0f);
 	glUniform1f(loc_depth_cubic_, (useBilat && offset_ready_ && AiDepthCubic()) ? 1.0f : 0.0f);
 	const GLuint activeDepthTex = useBilat ? bilateral_tex_
-			: ((stereo_mode_ == 1 && depth_tex_[depth_newest_] != 0)
-					? depth_tex_[depth_newest_] : 0);
-	glUniform1f(loc_show_depth_, (ShowDepth() && stereo_mode_ == 1 && activeDepthTex != 0) ? 1.0f : 0.0f);
+			: ((stereo_mode_ == 1 || showDepth) ? depth_tex_[depth_newest_] : 0);
+	glUniform1f(loc_show_depth_, (showDepth && activeDepthTex != 0) ? 1.0f : 0.0f);
 
 	glActiveTexture(GL_TEXTURE1);
 	glBindTexture(GL_TEXTURE_2D, activeDepthTex != 0 ? activeDepthTex : EnsureDummyTexture());
