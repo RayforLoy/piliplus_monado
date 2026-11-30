@@ -54,7 +54,8 @@ constexpr float kHudWidth1M = 0.88f;
 constexpr float kHudHeightOffset = -0.3f;
 // Keep control panels legible as the video changes size or moves.
 constexpr float kFixedUiDist = 1.4f;
-constexpr float kSettingsWidthMetres = 2.0f * 0.8f * kFixedUiDist;
+// Double the size of the settings card shipped in the dual-controller release.
+constexpr float kSettingsWidthMetres = 2.0f * (0.95f * kFixedUiDist / 2.3f);
 constexpr float kSettingsHeightMetres = kSettingsWidthMetres * (float)kSettingsHeight / (float)kSettingsWidth;
 
 XrQuaternionf QuatFromYaw(float yaw)
