@@ -31,6 +31,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include "controller_model.h"
+#include "head_follow.h"
 
 #ifndef XR_META_hand_tracking_frequency_hint
 #define XR_META_HAND_TRACKING_FREQUENCY_HINT_EXTENSION_NAME "XR_META_hand_tracking_frequency_hint"
@@ -218,6 +219,7 @@ enum class RenderPath
 // Lower three bits identify the panel hit (screen 1, HUD 2, settings 3).
 struct ControllerSample
 {
+	static constexpr int kSelect = 1 << 4;
 	static constexpr int kGripPair = 1 << 6;
 	static constexpr int kBothSelect = 1 << 7;
 	static constexpr int kAnySelect = 1 << 8;
@@ -483,6 +485,7 @@ public:
 	float SelectDisplayRefreshRate(int sourceFps);
 	// Zera a orientacao: a tela volta para a frente de onde a cabeca olha agora.
 	void Recenter();
+	void SetHeadFollow(bool enabled) { head_follow_enabled_.store(enabled); }
 
 	bool PassthroughSupported() const { return passthrough_supported_; }
 
@@ -492,6 +495,7 @@ public:
 	const char *LastError() const { return last_error_.c_str(); }
 
 private:
+	void UpdateScreenAnchor(XrTime display_time, bool should_render);
 	bool InitControllerActions();
 	void UpdateController(XrTime display_time);
 	void DestroyControllerActions();
@@ -724,6 +728,10 @@ private:
 	XrQuaternionf recenter_orientation_{0.0f, 0.0f, 0.0f, 1.0f};
 	XrVector3f recenter_position_{0.0f, 0.0f, 0.0f};
 	std::atomic<bool> recenter_requested_{false};
+	std::atomic<bool> head_follow_enabled_{false};
+	HeadFollowFilter head_follow_;
+	// Manual centre for panoramic media, separate from the moving controls.
+	XrPosef panorama_anchor_{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
 	std::atomic<int32_t> sub_image_extent_w_{0};
 	std::atomic<int32_t> sub_image_extent_h_{0};
 	std::atomic<XrTime> latest_predicted_display_time_{0};

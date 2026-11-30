@@ -46,6 +46,13 @@ JNIEXPORT jboolean JNICALL Java_com_example_piliplus_vr_Cv10Browser_isRendering(
 	return ptr && Handle(ptr)->IsSessionRendering();
 }
 
+JNIEXPORT void JNICALL Java_com_example_piliplus_vr_Cv10HeadFollow_nativeSetEnabled(
+		JNIEnv *, jclass, jlong ptr, jboolean enabled)
+{
+	if(ptr)
+		Handle(ptr)->SetHeadFollow(enabled == JNI_TRUE);
+}
+
 JNIEXPORT jboolean JNICALL Java_com_example_piliplus_vr_Cv10Input_configureBrowser(
 		JNIEnv *, jclass, jlong ptr)
 {

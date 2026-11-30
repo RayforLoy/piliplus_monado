@@ -30,6 +30,7 @@ public final class VrHudRenderer {
     public static final int HUD_H = 640;
     public static final int SETTINGS_W = 1024;
     public static final int SETTINGS_H = 440;
+    private static final int SETTINGS_BITMAP_SCALE = 2;
 
     public static final class QualityOption {
         public final int code;
@@ -106,7 +107,8 @@ public final class VrHudRenderer {
     // Settings card geometry: outer [16..1008] x [12..428], inner rails [40..984]
     private static final float SET_INNER_L = 40f;
     private static final float SET_INNER_R = 984f;
-    private static final float SETTINGS_TABS_RIGHT = 724f;
+    private static final float SETTINGS_TABS_RIGHT = 560f;
+    private final RectF headFollowButton = new RectF(572f, 22f, 724f, 62f);
     private final RectF depthPreviewButton = new RectF(736f, 22f, 922f, 62f);
     private static final float ROW_X0 = 180f;
     private static final float ROW_X1 = 984f;
@@ -691,11 +693,14 @@ public final class VrHudRenderer {
             boolean sbsUncompressed,
             boolean defaultPassthrough,
             boolean depthPreviewAvailable,
-            boolean showingDepth) {
+            boolean showingDepth,
+            boolean headFollowEnabled) {
 
         if (settingsBitmap == null || settingsBitmap.isRecycled()) {
-            settingsBitmap = Bitmap.createBitmap(SETTINGS_W, SETTINGS_H, Bitmap.Config.ARGB_8888);
+            settingsBitmap = Bitmap.createBitmap(SETTINGS_W * SETTINGS_BITMAP_SCALE,
+                    SETTINGS_H * SETTINGS_BITMAP_SCALE, Bitmap.Config.ARGB_8888);
             settingsCanvas = new Canvas(settingsBitmap);
+            settingsCanvas.scale(SETTINGS_BITMAP_SCALE, SETTINGS_BITMAP_SCALE);
         }
         Canvas c = settingsCanvas;
         c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
@@ -708,7 +713,7 @@ public final class VrHudRenderer {
         c.drawPath(scratchPath, segTrackBgPaint);
         c.drawPath(scratchPath, optBorderPaint);
 
-        String[] tabs = {"画面设置", "弹幕字幕", "视频 3D / 全景", "AI 3D"};
+        String[] tabs = {"画面设置", "弹幕字幕", "3D / 全景", "AI 3D"};
         float segPad = 4f;
         float segGap = 6f;
         float tabW = (segTrack.width() - segPad * 2f - segGap * 3f) / 4f;
@@ -728,6 +733,9 @@ public final class VrHudRenderer {
             c.drawText(tabs[i], tr.centerX(), tabY - (fm.ascent + fm.descent) * 0.5f, textPaint);
         }
 
+        drawOptionPill(c, headFollowButton.left, headFollowButton.centerY(),
+                headFollowButton.width(), headFollowButton.height(), 12f,
+                headFollowEnabled ? "跟随已开" : "防抖跟随", headFollowEnabled);
         drawOptionPill(c, depthPreviewButton.left, depthPreviewButton.centerY(),
                 depthPreviewButton.width(), depthPreviewButton.height(), 12f,
                 showingDepth ? "返回原画" : "查看深度图", showingDepth, depthPreviewAvailable);
@@ -975,6 +983,11 @@ public final class VrHudRenderer {
         // 1. Close [X] squircle button
         if (px >= 926f && px <= 994f && py >= 16f && py <= 68f) {
             activity.toggleSettingsPanel();
+            return true;
+        }
+
+        if (headFollowButton.contains(px, py)) {
+            activity.toggleHeadFollow();
             return true;
         }
 

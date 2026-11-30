@@ -39,8 +39,8 @@ const char *XrResultStr(XrInstance instance, XrResult res)
 // frame nao pesar.
 constexpr int32_t kHudWidth = 1024;
 constexpr int32_t kHudHeight = 640;
-constexpr int32_t kSettingsWidth = 1024;
-constexpr int32_t kSettingsHeight = 440;
+constexpr int32_t kSettingsWidth = 2048;
+constexpr int32_t kSettingsHeight = 880;
 constexpr int32_t kOsdWidth = 1024;
 constexpr int32_t kOsdHeight = 140;
 constexpr int32_t kResWidth = 384;
@@ -54,9 +54,8 @@ constexpr float kHudWidth1M = 0.88f;
 constexpr float kHudHeightOffset = -0.3f;
 // Keep control panels legible as the video changes size or moves.
 constexpr float kFixedUiDist = 1.4f;
-constexpr float kSettingsWidthMetres = 0.8f * kFixedUiDist;
+constexpr float kSettingsWidthMetres = 2.0f * 0.8f * kFixedUiDist;
 constexpr float kSettingsHeightMetres = kSettingsWidthMetres * (float)kSettingsHeight / (float)kSettingsWidth;
-constexpr float kSettingsPitchOffset = 0.15f;
 
 XrQuaternionf QuatFromYaw(float yaw)
 {
@@ -1164,7 +1163,7 @@ static XrPosef PoseOnScreenAxes(float yaw, float pitch, const XrVector3f &origin
 
 static XrPosef SettingsPose(float yaw, float pitch, const XrVector3f &origin)
 {
-	return PoseOnScreenAxes(yaw, pitch + kSettingsPitchOffset, origin, 0.0f, kFixedUiDist);
+	return PoseOnScreenAxes(yaw, pitch, origin, 0.0f, kFixedUiDist);
 }
 
 bool XrVideoSession::UpdateSettingsLayer(XrCompositionLayerQuad &layer, float yaw, float pitch,
@@ -2231,7 +2230,7 @@ void XrVideoSession::UpdateController(XrTime display_time)
 		return;
 
 	constexpr int tracked_bit = 8;
-	constexpr int select_bit = 16;
+	constexpr int select_bit = ControllerSample::kSelect;
 	constexpr int menu_bit = 32;
 	XrActiveActionSet active{controller_actions_, XR_NULL_PATH};
 	XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -4526,6 +4525,75 @@ void XrVideoSession::Recenter()
 	recenter_requested_ = true;
 }
 
+void XrVideoSession::UpdateScreenAnchor(XrTime display_time, bool should_render)
+{
+	const bool manual = recenter_requested_.load();
+	const bool follow = head_follow_enabled_.load() && should_render && session_state_ == XR_SESSION_STATE_FOCUSED;
+	if(!manual && !follow)
+	{
+		head_follow_.Reset();
+		return;
+	}
+
+	XrSpaceLocation view{XR_TYPE_SPACE_LOCATION};
+	if(XR_FAILED(xrLocateSpace(view_space_, app_space_, display_time, &view)))
+	{
+		head_follow_.Reset();
+		return;
+	}
+
+	const bool position_valid = (view.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0
+			&& std::isfinite(view.pose.position.x) && std::isfinite(view.pose.position.y)
+			&& std::isfinite(view.pose.position.z);
+	const bool orientation_valid = (view.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
+	const float view_yaw = orientation_valid ? YawFromQuat(view.pose.orientation) : 0.0f;
+	const float view_pitch = orientation_valid ? PitchFromQuat(view.pose.orientation) : 0.0f;
+	const bool angles_valid = orientation_valid && std::isfinite(view_yaw) && std::isfinite(view_pitch);
+
+	if(manual)
+	{
+		head_follow_.Reset();
+		std::lock_guard<std::mutex> lock(params_mutex_);
+		if(angles_valid)
+		{
+			recenter_orientation_ = panorama_anchor_.orientation = QuatFromYawPitch(view_yaw, view_pitch);
+			g_screen_pitch_offset.store(0.0f);
+			g_screen_yaw_offset.store(0.0f);
+			recenter_requested_.store(false);
+		}
+		if(position_valid)
+			recenter_position_ = panorama_anchor_.position = view.pose.position;
+		return;
+	}
+
+	if(!angles_valid || !(view.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT))
+	{
+		head_follow_.Reset();
+		return;
+	}
+
+	const bool interacting = (controller_latest_.flags & (ControllerSample::kSelect | ControllerSample::kAnySelect))
+			|| java_manipulating_.load() || hand_is_manipulating_.load() || corner_resizing_.load();
+	std::lock_guard<std::mutex> lock(params_mutex_);
+	const float yaw = YawFromQuat(recenter_orientation_);
+	const float pitch = PitchFromQuat(recenter_orientation_);
+	const float target_yaw = view_yaw - params_.yawOffset - g_screen_yaw_offset.load();
+	const float target_pitch = std::clamp(view_pitch - g_screen_pitch_offset.load(), -1.50f, 1.50f);
+	// Yaw is unstable when looking almost straight up or down.
+	const float yaw_error = std::fabs(view_pitch) < 1.40f ? HeadFollowFilter::HeadingError(target_yaw, yaw) : 0.0f;
+	XrVector3f delta{};
+	if(position_valid)
+		delta = {view.pose.position.x - recenter_position_.x, view.pose.position.y - recenter_position_.y,
+				view.pose.position.z - recenter_position_.z};
+	const float distance = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+	const auto step = head_follow_.Advance(display_time, yaw_error, target_pitch - pitch, distance, interacting);
+	if(step.yaw != 0.0f || step.pitch != 0.0f)
+		recenter_orientation_ = QuatFromYawPitch(yaw + step.yaw, pitch + step.pitch);
+	recenter_position_.x += delta.x * step.position_fraction;
+	recenter_position_.y += delta.y * step.position_fraction;
+	recenter_position_.z += delta.z * step.position_fraction;
+}
+
 void XrVideoSession::StartFrameLoop()
 {
 	if(running_.exchange(true))
@@ -4872,6 +4940,7 @@ void XrVideoSession::RenderFrame()
 		}
 	}
 
+	UpdateScreenAnchor(frame_state.predictedDisplayTime, frame_state.shouldRender);
 	if(!browser_mode_ && hand_tracking_supported_ && frame_state.shouldRender)
 	{
 		UpdateHandTracking(frame_state.predictedDisplayTime);
@@ -4948,18 +5017,25 @@ void XrVideoSession::RenderFrame()
 	{
 		ScreenParams params;
 		XrQuaternionf recenter;
+		XrVector3f recenter_pos;
 		{
 			std::lock_guard<std::mutex> lock(params_mutex_);
 			params = params_;
 			recenter = recenter_orientation_;
+			recenter_pos = recenter_position_;
 		}
-		const float screen_yaw = YawFromQuat(recenter) + params.yawOffset;
+		if(projection_mode_.load() > 0)
+		{
+			recenter = panorama_anchor_.orientation;
+			recenter_pos = panorama_anchor_.position;
+		}
+		const float screen_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
 		const float screen_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
 		const float cos_sp = std::cos(screen_pitch);
 		const XrVector3f center{
-			-std::sin(screen_yaw) * cos_sp * params.radius,
-			params.heightOffset + std::sin(screen_pitch) * params.radius,
-			-std::cos(screen_yaw) * cos_sp * params.radius};
+			recenter_pos.x - std::sin(screen_yaw) * cos_sp * params.radius,
+			recenter_pos.y + params.heightOffset + std::sin(screen_pitch) * params.radius,
+			recenter_pos.z - std::cos(screen_yaw) * cos_sp * params.radius};
 
 		// A cabeca fica entre os dois olhos; usar so o esquerdo deslocaria o
 		// palco alguns centimetros para o lado, o suficiente para a imagem nao
@@ -4979,28 +5055,6 @@ void XrVideoSession::RenderFrame()
 		// azimute sai direto dela.
 		Spatializer::Instance().SetGeometry(std::atan2(local.x, -local.z),
 				params.centralAngle * 0.5f);
-	}
-
-	if(recenter_requested_.load())
-	{
-		XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
-		if(XR_SUCCEEDED(xrLocateSpace(view_space_, app_space_, frame_state.predictedDisplayTime, &loc)))
-		{
-			std::lock_guard<std::mutex> lock(params_mutex_);
-			if(loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)
-			{
-				float yaw = YawFromQuat(loc.pose.orientation);
-				float pitch = PitchFromQuat(loc.pose.orientation);
-				recenter_orientation_ = QuatFromYawPitch(yaw, pitch);
-				g_screen_pitch_offset.store(0.0f);
-				g_screen_yaw_offset.store(0.0f);
-				recenter_requested_.store(false);
-			}
-			if(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
-			{
-				recenter_position_ = loc.pose.position;
-			}
-		}
 	}
 
 	UpdateController(frame_state.predictedDisplayTime);
@@ -5368,6 +5422,10 @@ void XrVideoSession::RenderFrame()
 		{
 			int32_t eff_w = sub_w;
 			int32_t eff_h = sub_h;
+			const auto panorama_pose = XrPosef{
+				QuatFromYawPitch(YawFromQuat(panorama_anchor_.orientation) + params.yawOffset + frame_screen_yaw,
+						PitchFromQuat(panorama_anchor_.orientation) + frame_screen_pitch),
+				panorama_anchor_.position};
 
 			if(equirect2_supported_)
 			{
@@ -5380,8 +5438,7 @@ void XrVideoSession::RenderFrame()
 				equirect.subImage.imageRect.offset = XrOffset2Di{0, 0};
 				equirect.subImage.imageRect.extent = XrExtent2Di{eff_w, eff_h};
 
-				equirect.pose.orientation = QuatFromYawPitch(total_yaw, total_pitch);
-				equirect.pose.position = recenter_pos;
+				equirect.pose = panorama_pose;
 				equirect.radius = 0.0f;
 				equirect.centralHorizontalAngle = is_180 ? 3.14159265f : 6.28318530f;
 				equirect.upperVerticalAngle = 1.57079632f;
@@ -5411,8 +5468,7 @@ void XrVideoSession::RenderFrame()
 				equirect1.subImage.imageRect.offset = XrOffset2Di{0, 0};
 				equirect1.subImage.imageRect.extent = XrExtent2Di{eff_w, eff_h};
 
-				equirect1.pose.orientation = QuatFromYawPitch(total_yaw, total_pitch);
-				equirect1.pose.position = recenter_pos;
+				equirect1.pose = panorama_pose;
 				equirect1.radius = 0.0f;
 				equirect1.scale = XrVector2f{is_180 ? 0.5f : 1.0f, 1.0f};
 				equirect1.bias = XrVector2f{0.0f, 0.0f};
@@ -5496,6 +5552,7 @@ void XrVideoSession::RenderFrame()
 
 	XrCompositionLayerQuad settings_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
 	XrCompositionLayerImageLayoutFB settings_layout{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
+	const XrCompositionLayerBaseHeader *settings_overlay = nullptr;
 	if(settings_visible_.load())
 	{
 		ScreenParams params;
@@ -5516,11 +5573,11 @@ void XrVideoSession::RenderFrame()
 				settings_layout.flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
 				settings_layer.next = &settings_layout;
 			}
-			layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&settings_layer));
+			settings_overlay = reinterpret_cast<const XrCompositionLayerBaseHeader *>(&settings_layer);
 		}
 	}
 
-	// O painel entra por ultimo, para ficar por cima da tela do console.
+	// The playback controls are above the video and below the settings card.
 	XrCompositionLayerQuad hud_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
 	XrCompositionLayerImageLayoutFB hud_layout{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
 	// The launch splash shares the HUD swapchain. Always submit its layer while
@@ -5559,6 +5616,9 @@ void XrVideoSession::RenderFrame()
 			layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&hud_layer));
 		}
 	}
+
+	if(settings_overlay)
+		layers.push_back(settings_overlay);
 
 	XrCompositionLayerQuad osd_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
 	XrCompositionLayerImageLayoutFB osd_layout{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};

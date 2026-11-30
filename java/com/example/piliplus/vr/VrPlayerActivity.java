@@ -113,6 +113,7 @@ public final class VrPlayerActivity extends Activity implements Runnable {
     private boolean exited = false;
     private int stereoMode = 0; // 0=2D, 1=SBS, 2=OU, 3=Synthetic 3D
     private boolean depthPreviewActive;
+    private boolean headFollowEnabled;
     private int synth3dLevel = 1; // 1=Weak, 2=Medium, 3=Strong
     private boolean isHudVisible = true;
     // Intro curtain: freeze the first video frame behind two parting panels
@@ -471,6 +472,8 @@ public final class VrPlayerActivity extends Activity implements Runnable {
             // 1. Set RenderPath 1 (ToneMapper pipeline via SurfaceTexture)
             xr.setRenderPath(1, false);
             simpleController = Cv10Input.usesSimpleController(xr.getNativeHandle());
+            headFollowEnabled = Cv10HeadFollow.isEnabled(this);
+            Cv10HeadFollow.apply(xr, headFollowEnabled);
             configureCurtain(ZipDepthSource.isModelCached(getCacheDir()));
             // The JNI session exists from xr.create(); restore the saved debug
             // view before the first frame is drawn.
@@ -1197,12 +1200,19 @@ public final class VrPlayerActivity extends Activity implements Runnable {
                     sbsUncompressed,
                     defaultPassthrough,
                     canPreviewDepth(),
-                    isShowDepthActive());
+                    isShowDepthActive(),
+                    headFollowEnabled);
             xr.setSettingsBitmap(bmp);
             xr.setSettingsVisible(true);
         } catch (Throwable t) {
             Log.w(TAG, "updateSettingsPanel failed: " + t.getMessage());
         }
+    }
+
+    void toggleHeadFollow() {
+        headFollowEnabled = !headFollowEnabled;
+        Cv10HeadFollow.setEnabled(this, xr, headFollowEnabled);
+        showVrOsd(headFollowEnabled ? "防抖跟随已开启" : "画面固定在当前位置");
     }
 
     public int getProjModeIdx() {

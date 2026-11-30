@@ -42,7 +42,8 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
     private static final int HUD_HEIGHT = 640;
     private static final int TOOLBAR_HEIGHT = 76;
     private static final int KEY_ROW_HEIGHT = 70;
-    private static final String[] TOOLBAR = {"返回", "上翻", "下翻", "键盘", "回正", "退出"};
+    private static final int TOOLBAR_HEAD_FOLLOW = 5;
+    private static final String[] TOOLBAR = {"返回", "上翻", "下翻", "键盘", "回正", "跟随", "退出"};
     private static final String[] LETTERS = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm-_.@"};
     private static final String[] EDIT_KEYS = {"大小写", "空格", "删除", "提交"};
     private static final int EDIT_ROW_TOP = TOOLBAR_HEIGHT + KEY_ROW_HEIGHT * LETTERS.length;
@@ -64,6 +65,7 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
     private volatile boolean routed;
     private boolean keyboard;
     private boolean upperCase;
+    private boolean headFollowEnabled;
     private boolean firstFrame;
     private boolean presenting;
     private long startedAt;
@@ -174,6 +176,8 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
         if (!xr.create() || !Cv10Input.configureBrowser(xr.getNativeHandle())) {
             throw new IllegalStateException("Monado OpenXR session or Simple Controller bindings unavailable");
         }
+        headFollowEnabled = Cv10HeadFollow.isEnabled(activity);
+        Cv10HeadFollow.apply(xr, headFollowEnabled);
 
         final int renderWidth = Math.min(MAX_RENDER_WIDTH, width);
         final int renderHeight = renderWidth / 4 * 3;
@@ -374,7 +378,9 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTextSize(32f);
-        drawRow(canvas, paint, TOOLBAR, 0, TOOLBAR_HEIGHT);
+        String[] toolbar = TOOLBAR.clone();
+        toolbar[TOOLBAR_HEAD_FOLLOW] = headFollowEnabled ? "跟随中" : "跟随";
+        drawRow(canvas, paint, toolbar, 0, TOOLBAR_HEIGHT);
         if (keyboard) {
             for (int i = 0; i < LETTERS.length; i++) {
                 String keys = upperCase ? LETTERS[i].toUpperCase(java.util.Locale.ROOT) : LETTERS[i];
@@ -411,7 +417,12 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
                 case 2: scrollPage(-1); break;
                 case 3: setKeyboard(!keyboard); break;
                 case 4: xr.recenter(); break;
-                case 5: activity.finish(); break;
+                case TOOLBAR_HEAD_FOLLOW:
+                    headFollowEnabled = !headFollowEnabled;
+                    Cv10HeadFollow.setEnabled(activity, xr, headFollowEnabled);
+                    drawHud();
+                    break;
+                case 6: activity.finish(); break;
             }
             return;
         }
