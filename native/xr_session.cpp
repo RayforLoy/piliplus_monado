@@ -63,6 +63,11 @@ XrQuaternionf QuatFromYaw(float yaw)
 	return XrQuaternionf{0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
 }
 
+XrQuaternionf QuatFromPitch(float pitch)
+{
+	return {std::sin(pitch * 0.5f), 0.0f, 0.0f, std::cos(pitch * 0.5f)};
+}
+
 /** Gira um vetor pelo inverso de um quaternion unitario. */
 XrVector3f RotateByInverse(const XrQuaternionf &q, const XrVector3f &v)
 {
@@ -94,8 +99,6 @@ XrVector3f RotateVector(const XrQuaternionf &q, const XrVector3f &v)
 		v.z + q.w * t.z + (u.x * t.y - u.y * t.x)};
 }
 
-// So o yaw interessa na recentragem: inclinar a tela junto com a cabeca
-// enjoa e nao ajuda em nada.
 float YawFromQuat(const XrQuaternionf &q)
 {
 	return std::atan2(2.0f * (q.w * q.y + q.x * q.z),
@@ -128,6 +131,22 @@ XrQuaternionf QuatMul(const XrQuaternionf &a, const XrQuaternionf &b)
 		a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
 		a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
 	};
+}
+
+bool NormalizeQuat(XrQuaternionf &q)
+{
+	const float norm_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+	if(!std::isfinite(norm_sq) || norm_sq < 1e-6f)
+		return false;
+	const float scale = 1.0f / std::sqrt(norm_sq);
+	q = {q.x * scale, q.y * scale, q.z * scale, q.w * scale};
+	return true;
+}
+
+XrQuaternionf ApplyScreenOffsets(const XrQuaternionf &orientation, float yaw, float pitch)
+{
+	// Preserve the canvas tilt. Yaw is about the room's up axis and pitch is about the canvas right axis.
+	return QuatMul(QuatMul(QuatFromYaw(yaw), orientation), QuatFromPitch(pitch));
 }
 
 // Keep 3D surround-track side wings proportional to screen height so vertical
@@ -1154,21 +1173,26 @@ void XrVideoSession::SetSettingsBitmap(const uint8_t *pixels, int32_t width, int
 	settings_dirty_count_.store((int)std::max((size_t)3, settings_images_.size()));
 }
 
-static XrPosef PoseOnScreenAxes(float yaw, float pitch, const XrVector3f &origin,
-		float local_y, float distance)
+static XrPosef PoseOnScreenAxes(const XrPosef &screen, float local_y, float distance)
 {
-	const XrQuaternionf orientation = QuatFromYawPitch(yaw, pitch);
-	const XrVector3f offset = RotateVector(orientation, {0.0f, local_y, -distance});
-	return {orientation, {origin.x + offset.x, origin.y + offset.y, origin.z + offset.z}};
+	const XrVector3f offset = RotateVector(screen.orientation, {0.0f, local_y, -distance});
+	const auto &origin = screen.position;
+	return {screen.orientation, {origin.x + offset.x, origin.y + offset.y, origin.z + offset.z}};
 }
 
-static XrPosef SettingsPose(float yaw, float pitch, const XrVector3f &origin)
+static XrPosef VideoLayerPose(const XrPosef &screen, float height_offset, float distance)
 {
-	return PoseOnScreenAxes(yaw, pitch, origin, 0.0f, kFixedUiDist);
+	XrPosef pose = PoseOnScreenAxes(screen, 0.0f, distance);
+	pose.position.y += height_offset;
+	return pose;
 }
 
-bool XrVideoSession::UpdateSettingsLayer(XrCompositionLayerQuad &layer, float yaw, float pitch,
-		const XrVector3f &recenter_pos)
+static XrPosef SettingsPose(const XrPosef &screen)
+{
+	return PoseOnScreenAxes(screen, 0.0f, kFixedUiDist);
+}
+
+bool XrVideoSession::UpdateSettingsLayer(XrCompositionLayerQuad &layer, const XrPosef &screen)
 {
 	if(settings_swapchain_ == XR_NULL_HANDLE || settings_images_.empty())
 		return false;
@@ -1217,7 +1241,7 @@ bool XrVideoSession::UpdateSettingsLayer(XrCompositionLayerQuad &layer, float ya
 	layer.subImage.imageArrayIndex = 0;
 
 	layer.size = {kSettingsWidthMetres, kSettingsHeightMetres};
-	layer.pose = SettingsPose(yaw, pitch, recenter_pos);
+	layer.pose = SettingsPose(screen);
 	return true;
 }
 
@@ -1240,10 +1264,15 @@ struct HudGeometry
 	XrExtent2Df size;
 };
 
-static HudGeometry GetHudGeometry(bool browser, float yaw, float pitch,
-		const ScreenParams &params, const XrVector3f &recenter_pos)
+static float PlaybackHudPitchOffset(const ScreenParams &params)
 {
 	const float half_height = std::tan(params.centralAngle * 0.5f) / std::max(0.2f, params.aspectRatio);
+	const float height_angle = (params.radius > 0.1f) ? std::atan2(params.heightOffset, params.radius) : 0.0f;
+	return height_angle - std::clamp(std::atan(half_height) + 0.08f, 0.22f, 0.55f);
+}
+
+static HudGeometry GetHudGeometry(bool browser, const XrPosef &screen, const ScreenParams &params)
+{
 	if(browser)
 	{
 		// The toolbar starts at the top of its texture. Keep the entire hit quad
@@ -1251,17 +1280,18 @@ static HudGeometry GetHudGeometry(bool browser, float yaw, float pitch,
 		const float distance = std::max(0.5f, params.radius);
 		const float width = distance * 0.68f;
 		const float height = width * (float)kHudHeight / (float)kHudWidth;
+		const float half_height = std::tan(params.centralAngle * 0.5f) / std::max(0.2f, params.aspectRatio);
 		const float center_y = -distance * (half_height + 0.045f) - height * 0.5f;
-		return {PoseOnScreenAxes(yaw, pitch, recenter_pos, center_y, distance), {width, height}};
+		return {PoseOnScreenAxes(screen, center_y, distance), {width, height}};
 	}
 	const float width = kHudWidth1M * kFixedUiDist / 1.45f;
-	const float height_angle = (params.radius > 0.1f) ? std::atan2(params.heightOffset, params.radius) : 0.0f;
-	const float hud_pitch = pitch + height_angle - std::clamp(std::atan(half_height) + 0.08f, 0.22f, 0.55f);
-	return {PoseOnScreenAxes(yaw, hud_pitch, recenter_pos, 0.0f, kFixedUiDist),
+	const XrPosef hud_anchor{QuatMul(screen.orientation, QuatFromPitch(PlaybackHudPitchOffset(params))),
+			screen.position};
+	return {PoseOnScreenAxes(hud_anchor, 0.0f, kFixedUiDist),
 			{width, width * (float)kHudHeight / (float)kHudWidth}};
 }
 
-bool XrVideoSession::UpdateHudLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos)
+bool XrVideoSession::UpdateHudLayer(XrCompositionLayerQuad &layer, const XrPosef &screen, const ScreenParams &params)
 {
 	if(hud_swapchain_ == XR_NULL_HANDLE || hud_images_.empty())
 		return false;
@@ -1314,22 +1344,17 @@ bool XrVideoSession::UpdateHudLayer(XrCompositionLayerQuad &layer, float yaw, fl
 	// enough to read even if the virtual screen is moved or not ready yet.
 	if(loading_visible_.load())
 	{
-		const float forward_yaw = yaw;
 		const float loading_dist = 1.4f;
 		const float loading_w = 0.90f;
 		const float loading_h = loading_w * (float)kHudHeight / (float)kHudWidth;
+		const XrPosef loading_anchor{QuatFromYaw(YawFromQuat(screen.orientation)), screen.position};
 		layer.size = XrExtent2Df{loading_w, loading_h};
-		layer.pose.orientation = QuatFromYaw(forward_yaw);
-		layer.pose.position = XrVector3f{
-			recenter_pos.x - std::sin(forward_yaw) * loading_dist,
-			recenter_pos.y,
-			recenter_pos.z - std::cos(forward_yaw) * loading_dist
-		};
+		layer.pose = PoseOnScreenAxes(loading_anchor, 0.0f, loading_dist);
 		return true;
 	}
 
 
-	const auto hud = GetHudGeometry(browser_mode_, yaw, pitch, params, recenter_pos);
+	const auto hud = GetHudGeometry(browser_mode_, screen, params);
 	layer.size = hud.size;
 	layer.pose = hud.pose;
 	return true;
@@ -1348,7 +1373,7 @@ void XrVideoSession::SetOsdBitmap(const uint8_t *pixels, int32_t width, int32_t 
 	osd_dirty_count_.store((int)std::max((size_t)3, osd_images_.size()));
 }
 
-bool XrVideoSession::UpdateOsdLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos)
+bool XrVideoSession::UpdateOsdLayer(XrCompositionLayerQuad &layer, const XrPosef &screen, const ScreenParams &params)
 {
 	if(osd_swapchain_ == XR_NULL_HANDLE || osd_images_.empty())
 		return false;
@@ -1400,33 +1425,20 @@ bool XrVideoSession::UpdateOsdLayer(XrCompositionLayerQuad &layer, float yaw, fl
 	// well clear of the seekbar. The HUD bitmap is 1024x640 and the circles
 	// start at y=343, so the toast's bottom edge goes to y=326. Convert that
 	// pixel offset into an angle at the fixed HUD distance; since it follows
-	// hud_pitch, it tracks both screen size and source aspect ratio.
+	// the HUD pitch, it tracks both screen size and source aspect ratio.
 	const float hud_dist = kFixedUiDist;
 	float hud_scale = hud_dist / 1.45f;
 	float hud_w = kHudWidth1M * hud_scale;
 	float hud_h = hud_w * (float)kHudHeight / (float)kHudWidth;
-	float half_v_angle = std::atan(std::tan(params.centralAngle * 0.5f) / std::max(0.2f, params.aspectRatio));
-	float height_angle = (params.radius > 0.1f)
-			? std::atan2(params.heightOffset, params.radius) : 0.0f;
-	float down_angle = std::clamp(half_v_angle + 0.08f, 0.22f, 0.55f);
-	float hud_pitch = pitch + height_angle - down_angle;
-
 	float osd_w = 0.65f * hud_scale;
 	float osd_h = osd_w * (float)kOsdHeight / (float)kOsdWidth;
 	const float kToastBottomPx = 326.0f;
 	float px_to_m = hud_h / (float)kHudHeight;
 	float bottom_m = ((float)kHudHeight * 0.5f - kToastBottomPx) * px_to_m;
-	float osd_pitch = hud_pitch + std::atan2(bottom_m + osd_h * 0.5f, hud_dist);
-	float cos_p = std::cos(osd_pitch);
-	float sin_p = std::sin(osd_pitch);
-
+	const float osd_pitch = PlaybackHudPitchOffset(params) + std::atan2(bottom_m + osd_h * 0.5f, hud_dist);
+	const XrPosef osd_anchor{QuatMul(screen.orientation, QuatFromPitch(osd_pitch)), screen.position};
 	layer.size = XrExtent2Df{osd_w, osd_h};
-	layer.pose.orientation = QuatFromYawPitch(yaw, osd_pitch);
-	layer.pose.position = XrVector3f{
-		recenter_pos.x - std::sin(yaw) * cos_p * hud_dist,
-		recenter_pos.y + sin_p * hud_dist,
-		recenter_pos.z - std::cos(yaw) * cos_p * hud_dist
-	};
+	layer.pose = PoseOnScreenAxes(osd_anchor, 0.0f, hud_dist);
 	return true;
 }
 
@@ -1443,7 +1455,7 @@ void XrVideoSession::SetResBitmap(const uint8_t *pixels, int32_t width, int32_t 
 	res_dirty_count_.store((int)std::max((size_t)3, res_images_.size()));
 }
 
-bool XrVideoSession::UpdateResLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos)
+bool XrVideoSession::UpdateResLayer(XrCompositionLayerQuad &layer, const XrPosef &screen, const ScreenParams &params)
 {
 	if(res_swapchain_ == XR_NULL_HANDLE || res_images_.empty())
 		return false;
@@ -1492,17 +1504,9 @@ bool XrVideoSession::UpdateResLayer(XrCompositionLayerQuad &layer, float yaw, fl
 	layer.subImage.imageArrayIndex = 0;
 
 	// OSD Resolution Badge at bottom-left corner of video screen in world space
-	float total_yaw = yaw;
-	float total_pitch = pitch;
-	float cos_sp = std::cos(total_pitch);
-	float sin_sp = std::sin(total_pitch);
-	XrQuaternionf scr_ori = QuatFromYawPitch(total_yaw, total_pitch);
+	const auto &scr_ori = screen.orientation;
 	float dist = std::max(0.5f, params.radius);
-	XrVector3f scr_center{
-		recenter_pos.x - std::sin(total_yaw) * cos_sp * dist,
-		recenter_pos.y + params.heightOffset + sin_sp * dist,
-		recenter_pos.z - std::cos(total_yaw) * cos_sp * dist
-	};
+	const auto scr_center = VideoLayerPose(screen, params.heightOffset, dist).position;
 	float scr_w = 2.0f * dist * std::tan(params.centralAngle * 0.5f);
 	float scr_h = scr_w / std::max(0.2f, params.aspectRatio);
 
@@ -1737,7 +1741,7 @@ void XrVideoSession::SetLoadingReady(bool ready)
 }
 
 static XrCompositionLayerQuad MakeCinemaTextBand(XrSpace space, XrSwapchain swapchain,
-		XrRect2Di rect, float yaw, float pitch, const XrVector3f &origin,
+		XrRect2Di rect, const XrPosef &screen,
 		float distance, float width, float video_edge_slope, bool above)
 {
 	XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -1749,7 +1753,7 @@ static XrCompositionLayerQuad MakeCinemaTextBand(XrSpace space, XrSwapchain swap
 	const float height = width * (float)rect.extent.height / (float)rect.extent.width;
 	quad.size = {width, height};
 	const float center = distance * (video_edge_slope + 0.045f) + height * 0.5f;
-	quad.pose = PoseOnScreenAxes(yaw, pitch, origin, above ? center : -center, distance);
+	quad.pose = PoseOnScreenAxes(screen, above ? center : -center, distance);
 	return quad;
 }
 
@@ -1765,8 +1769,7 @@ static XrRect2Di CinemaBandRect(int32_t width, int32_t height, int32_t upper_hei
 
 bool XrVideoSession::UpdateDanmakuLayer(XrCompositionLayerCylinderKHR &cyl, XrCompositionLayerCylinderKHR &cyl_right,
 		XrCompositionLayerQuad &quad, XrCompositionLayerQuad &quad_right, uint32_t &out_quad_mask,
-		bool &out_stereo_cylinder, float yaw, float pitch, const ScreenParams &params,
-		const XrVector3f &recenter_pos)
+		bool &out_stereo_cylinder, const XrPosef &screen, const ScreenParams &params)
 {
 	out_quad_mask = 0;
 	out_stereo_cylinder = false;
@@ -1946,12 +1949,13 @@ bool XrVideoSession::UpdateDanmakuLayer(XrCompositionLayerCylinderKHR &cyl, XrCo
 		}
 		const float danmaku_distance = params.radius * (0.60f + 0.27f * g_danmaku_depth_factor.load());
 		const float subtitle_distance = params.radius * 0.92f;
-		const XrVector3f origin{recenter_pos.x, recenter_pos.y + params.heightOffset, recenter_pos.z};
+		XrPosef text_anchor = screen;
+		text_anchor.position.y += params.heightOffset;
 		if(bands.danmaku)
 		{
 			const auto rect = CinemaBandRect(active_w, active_h, bands.danmaku_height, true, image_layout_supported_);
 			const float width = 2.0f * danmaku_distance * std::clamp(half_width * span_x, 0.28f, 0.62f);
-			quad = MakeCinemaTextBand(app_space_, danmaku_swapchain_, rect, yaw, pitch, origin,
+			quad = MakeCinemaTextBand(app_space_, danmaku_swapchain_, rect, text_anchor,
 					danmaku_distance, width, video_edge_slope, true);
 			out_quad_mask |= 1;
 		}
@@ -1959,7 +1963,7 @@ bool XrVideoSession::UpdateDanmakuLayer(XrCompositionLayerCylinderKHR &cyl, XrCo
 		{
 			const auto rect = CinemaBandRect(active_w, active_h, bands.danmaku_height, false, image_layout_supported_);
 			const float width = 2.0f * subtitle_distance * std::clamp(half_width, 0.28f, 0.62f);
-			quad_right = MakeCinemaTextBand(app_space_, danmaku_swapchain_, rect, yaw, pitch, origin,
+			quad_right = MakeCinemaTextBand(app_space_, danmaku_swapchain_, rect, text_anchor,
 					subtitle_distance, width, video_edge_slope, false);
 			out_quad_mask |= 2;
 		}
@@ -1972,8 +1976,6 @@ bool XrVideoSession::UpdateDanmakuLayer(XrCompositionLayerCylinderKHR &cyl, XrCo
 
 	const float depth_factor = std::clamp(g_danmaku_depth_factor.load(), 0.45f, 0.995f);
 	const float distance = std::max(0.15f, params.radius * depth_factor);
-	const float cos_pitch = std::cos(pitch);
-	const float sin_pitch = std::sin(pitch);
 
 	if(layer_shape_.load() == LayerShape::Cylinder || force_cylinder)
 	{
@@ -1998,12 +2000,7 @@ bool XrVideoSession::UpdateDanmakuLayer(XrCompositionLayerCylinderKHR &cyl, XrCo
 		const float arc_radius = distance / curvature;
 		const float axis_back = arc_radius - distance;
 
-		cyl.pose.orientation = QuatFromYawPitch(yaw, pitch);
-		cyl.pose.position = XrVector3f{
-			recenter_pos.x + std::sin(yaw) * cos_pitch * axis_back,
-			recenter_pos.y + params.heightOffset - sin_pitch * axis_back,
-			recenter_pos.z + std::cos(yaw) * cos_pitch * axis_back
-		};
+		cyl.pose = VideoLayerPose(screen, params.heightOffset, -axis_back);
 		cyl.radius = arc_radius;
 		float base_half_tan = std::tan(std::min(params.centralAngle, 3.05f) * 0.5f);
 		cyl.centralAngle = std::min(5.5f, 2.0f * curvature * base_half_tan * span_x);
@@ -2032,12 +2029,7 @@ bool XrVideoSession::UpdateDanmakuLayer(XrCompositionLayerCylinderKHR &cyl, XrCo
 
 		float width = 2.0f * distance * std::tan(params.centralAngle * 0.5f) * span_x;
 		quad.size = XrExtent2Df{width, width / dm_aspect};
-		quad.pose.orientation = QuatFromYawPitch(yaw, pitch);
-		quad.pose.position = XrVector3f{
-			recenter_pos.x - std::sin(yaw) * cos_pitch * distance,
-			recenter_pos.y + params.heightOffset + sin_pitch * distance,
-			recenter_pos.z - std::cos(yaw) * cos_pitch * distance
-		};
+		quad.pose = VideoLayerPose(screen, params.heightOffset, distance);
 
 		if(is_stereo)
 		{
@@ -2393,24 +2385,21 @@ int XrVideoSession::UpdatePointerRay(int slot, float ox, float oy, float oz, flo
 	}
 
 	ScreenParams params;
-	XrQuaternionf recenter;
-	XrVector3f recenter_pos;
+	XrPosef screen;
 	{
 		std::lock_guard<std::mutex> lock(params_mutex_);
 		params = params_;
-		recenter = recenter_orientation_;
-		recenter_pos = recenter_position_;
+		screen = {ApplyScreenOffsets(recenter_orientation_, params.yawOffset + g_screen_yaw_offset.load(),
+				g_screen_pitch_offset.load()), recenter_position_};
 	}
 
-	const float total_yaw = YawFromQuat(recenter) + params.yawOffset + g_screen_yaw_offset.load();
-	const float total_pitch = PitchFromQuat(recenter) + g_screen_pitch_offset.load();
 	const bool hud_vis = hud_visible_.load();
 	const bool set_vis = settings_visible_.load();
 
 	// The settings card is drawn over the video and gets the first hit test.
 	if(set_vis)
 	{
-		const XrPosef settings = SettingsPose(total_yaw, total_pitch, recenter_pos);
+		const XrPosef settings = SettingsPose(screen);
 		const auto &settings_ori = settings.orientation;
 		const auto &settings_pos = settings.position;
 
@@ -2450,7 +2439,7 @@ int XrVideoSession::UpdatePointerRay(int slot, float ox, float oy, float oz, flo
 	// 1. Check intersection with HUD Quad when HUD is visible
 	if(hud_vis)
 	{
-		const auto hud = GetHudGeometry(browser_mode_, total_yaw, total_pitch, params, recenter_pos);
+		const auto hud = GetHudGeometry(browser_mode_, screen, params);
 		const XrQuaternionf &hud_ori = hud.pose.orientation;
 		const XrVector3f &hud_pos = hud.pose.position;
 		XrVector3f p_hud = RotateByInverse(hud_ori, XrVector3f{ox - hud_pos.x, oy - hud_pos.y, oz - hud_pos.z});
@@ -2514,9 +2503,7 @@ int XrVideoSession::UpdatePointerRay(int slot, float ox, float oy, float oz, flo
 	}
 
 	// 2. Check intersection with Screen surface (Cylinder in Cinema curved mode, Quad otherwise)
-	float cos_sp = std::cos(total_pitch);
-	float sin_sp = std::sin(total_pitch);
-	XrQuaternionf scr_ori = QuatFromYawPitch(total_yaw, total_pitch);
+	const auto &scr_ori = screen.orientation;
 	float dist = std::max(0.5f, params.radius);
 
 	if(projection_mode_.load() == 0 && layer_shape_.load() == LayerShape::Cylinder)
@@ -2527,11 +2514,7 @@ int XrVideoSession::UpdatePointerRay(int slot, float ox, float oy, float oz, flo
 		const float cyl_angle = std::min(5.5f, 2.0f * curvature * std::tan(std::min(params.centralAngle, 3.05f) * 0.5f));
 		const float arc_len = arc_radius * cyl_angle;
 		const float scr_h = arc_len / std::max(0.2f, params.aspectRatio);
-		const XrVector3f cyl_pos{
-			recenter_pos.x + std::sin(total_yaw) * cos_sp * axis_back,
-			recenter_pos.y + params.heightOffset - sin_sp * axis_back,
-			recenter_pos.z + std::cos(total_yaw) * cos_sp * axis_back
-		};
+		const auto cyl_pos = VideoLayerPose(screen, params.heightOffset, -axis_back).position;
 		XrVector3f p_cyl = RotateByInverse(scr_ori, XrVector3f{ox - cyl_pos.x, oy - cyl_pos.y, oz - cyl_pos.z});
 		XrVector3f d_cyl = RotateByInverse(scr_ori, XrVector3f{dx, dy, dz});
 		float A = d_cyl.x * d_cyl.x + d_cyl.z * d_cyl.z;
@@ -2556,7 +2539,7 @@ int XrVideoSession::UpdatePointerRay(int slot, float ox, float oy, float oz, flo
 					{
 						if(surface_distance) *surface_distance = t;
 						float cdist = std::max(0.35f, t - 0.015f);
-						XrQuaternionf tangent_ori = QuatMul(scr_ori, QuatFromYawPitch(-theta, 0.0f));
+						XrQuaternionf tangent_ori = QuatMul(scr_ori, QuatFromYaw(-theta));
 						{
 							std::lock_guard<std::mutex> lock(cursor_mutex_);
 							cursor_pos_[slot] = XrVector3f{ox + cdist * dx, oy + cdist * dy, oz + cdist * dz};
@@ -2587,11 +2570,7 @@ int XrVideoSession::UpdatePointerRay(int slot, float ox, float oy, float oz, flo
 	}
 	else
 	{
-		XrVector3f scr_pos{
-			recenter_pos.x - std::sin(total_yaw) * cos_sp * dist,
-			recenter_pos.y + params.heightOffset + sin_sp * dist,
-			recenter_pos.z - std::cos(total_yaw) * cos_sp * dist
-		};
+		const auto scr_pos = VideoLayerPose(screen, params.heightOffset, dist).position;
 		float scr_w = 2.0f * dist * std::tan(params.centralAngle * 0.5f);
 		float scr_h = scr_w / std::max(0.2f, params.aspectRatio);
 
@@ -3460,7 +3439,7 @@ void XrVideoSession::UpdateHandTracking(XrTime display_time)
 		pending_save_prefs_ = true;
 }
 
-bool XrVideoSession::UpdateCornerLayer(XrCompositionLayerQuad &layer)
+bool XrVideoSession::UpdateCornerLayer(XrCompositionLayerQuad &layer, const XrPosef &screen, const ScreenParams &params)
 {
 	if(corner_swapchain_ == XR_NULL_HANDLE || corner_images_.empty())
 		return false;
@@ -3534,21 +3513,7 @@ bool XrVideoSession::UpdateCornerLayer(XrCompositionLayerQuad &layer)
 	if(!corner_has_image_.load() || !show)
 		return false;
 
-	ScreenParams params;
-	XrQuaternionf recenter;
-	XrVector3f recenter_pos;
-	{
-		std::lock_guard<std::mutex> lock(params_mutex_);
-		params = params_;
-		recenter = recenter_orientation_;
-		recenter_pos = recenter_position_;
-	}
-
-	const float total_yaw = YawFromQuat(recenter) + params.yawOffset + g_screen_yaw_offset.load();
-	const float total_pitch = PitchFromQuat(recenter) + g_screen_pitch_offset.load();
-	const float cos_sp = std::cos(total_pitch);
-	const float sin_sp = std::sin(total_pitch);
-	const XrQuaternionf scr_ori = QuatFromYawPitch(total_yaw, total_pitch);
+	const auto &scr_ori = screen.orientation;
 	const float dist = std::max(0.5f, params.radius);
 
 	XrVector3f corner_world_pos{};
@@ -3566,11 +3531,7 @@ bool XrVideoSession::UpdateCornerLayer(XrCompositionLayerQuad &layer)
 		const float scr_h = arc_len / std::max(0.2f, params.aspectRatio);
 		handle_size = std::clamp(std::min(dist * 0.085f, scr_h * 0.18f), 0.06f, 0.38f);
 
-		const XrVector3f cyl_pos{
-			recenter_pos.x + std::sin(total_yaw) * cos_sp * axis_back,
-			recenter_pos.y + params.heightOffset - sin_sp * axis_back,
-			recenter_pos.z + std::cos(total_yaw) * cos_sp * axis_back
-		};
+		const auto cyl_pos = VideoLayerPose(screen, params.heightOffset, -axis_back).position;
 		// Exact bottom-right corner on the curved cylinder surface
 		const XrVector3f edge_cyl{
 			arc_radius * std::sin(half_cyl_angle),
@@ -3578,7 +3539,7 @@ bool XrVideoSession::UpdateCornerLayer(XrCompositionLayerQuad &layer)
 			-arc_radius * std::cos(half_cyl_angle)
 		};
 		const XrVector3f edge_world = RotateVector(scr_ori, edge_cyl);
-		corner_ori = QuatMul(scr_ori, QuatFromYawPitch(-half_cyl_angle, 0.0f));
+		corner_ori = QuatMul(scr_ori, QuatFromYaw(-half_cyl_angle));
 		// Align bracket outer corner flush with the screen corner, slightly in front (+Z)
 		const XrVector3f tangent_off = RotateVector(corner_ori,
 				XrVector3f{-0.32f * handle_size, 0.32f * handle_size, 0.03f});
@@ -3590,11 +3551,7 @@ bool XrVideoSession::UpdateCornerLayer(XrCompositionLayerQuad &layer)
 	}
 	else
 	{
-		const XrVector3f scr_pos{
-			recenter_pos.x - std::sin(total_yaw) * cos_sp * dist,
-			recenter_pos.y + params.heightOffset + sin_sp * dist,
-			recenter_pos.z - std::cos(total_yaw) * cos_sp * dist
-		};
+		const auto scr_pos = VideoLayerPose(screen, params.heightOffset, dist).position;
 		const float scr_w = 2.0f * dist * std::tan(params.centralAngle * 0.5f);
 		const float scr_h = scr_w / std::max(0.2f, params.aspectRatio);
 		handle_size = std::clamp(std::min(dist * 0.085f, scr_h * 0.18f), 0.06f, 0.38f);
@@ -4529,7 +4486,8 @@ void XrVideoSession::Recenter()
 void XrVideoSession::UpdateScreenAnchor(XrTime display_time, bool should_render)
 {
 	const bool manual = recenter_requested_.load();
-	const bool follow = head_follow_enabled_.load() && should_render && session_state_ == XR_SESSION_STATE_FOCUSED;
+	const bool follow_enabled = head_follow_enabled_.load();
+	const bool follow = follow_enabled && should_render && session_state_ == XR_SESSION_STATE_FOCUSED;
 	if(!manual && !follow)
 	{
 		head_follow_.Reset();
@@ -4546,18 +4504,18 @@ void XrVideoSession::UpdateScreenAnchor(XrTime display_time, bool should_render)
 	const bool position_valid = (view.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0
 			&& std::isfinite(view.pose.position.x) && std::isfinite(view.pose.position.y)
 			&& std::isfinite(view.pose.position.z);
-	const bool orientation_valid = (view.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
-	const float view_yaw = orientation_valid ? YawFromQuat(view.pose.orientation) : 0.0f;
-	const float view_pitch = orientation_valid ? PitchFromQuat(view.pose.orientation) : 0.0f;
-	const bool angles_valid = orientation_valid && std::isfinite(view_yaw) && std::isfinite(view_pitch);
+	XrQuaternionf view_orientation = view.pose.orientation;
+	const bool orientation_valid = (view.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0
+			&& NormalizeQuat(view_orientation);
 
 	if(manual)
 	{
 		head_follow_.Reset();
 		std::lock_guard<std::mutex> lock(params_mutex_);
-		if(angles_valid)
+		if(orientation_valid)
 		{
-			recenter_orientation_ = panorama_anchor_.orientation = QuatFromYawPitch(view_yaw, view_pitch);
+			panorama_anchor_.orientation = QuatFromYawPitch(YawFromQuat(view_orientation), PitchFromQuat(view_orientation));
+			recenter_orientation_ = follow_enabled ? view_orientation : panorama_anchor_.orientation;
 			g_screen_pitch_offset.store(0.0f);
 			g_screen_yaw_offset.store(0.0f);
 			recenter_requested_.store(false);
@@ -4567,7 +4525,7 @@ void XrVideoSession::UpdateScreenAnchor(XrTime display_time, bool should_render)
 		return;
 	}
 
-	if(!angles_valid || !(view.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT))
+	if(!orientation_valid || !(view.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT))
 	{
 		head_follow_.Reset();
 		return;
@@ -4576,20 +4534,29 @@ void XrVideoSession::UpdateScreenAnchor(XrTime display_time, bool should_render)
 	const bool interacting = (controller_latest_.flags & (ControllerSample::kSelect | ControllerSample::kAnySelect))
 			|| java_manipulating_.load() || hand_is_manipulating_.load() || corner_resizing_.load();
 	std::lock_guard<std::mutex> lock(params_mutex_);
-	const float yaw = YawFromQuat(recenter_orientation_);
-	const float pitch = PitchFromQuat(recenter_orientation_);
-	const float target_yaw = view_yaw - params_.yawOffset - g_screen_yaw_offset.load();
-	const float target_pitch = std::clamp(view_pitch - g_screen_pitch_offset.load(), -1.50f, 1.50f);
-	// Yaw is unstable when looking almost straight up or down.
-	const float yaw_error = std::fabs(view_pitch) < 1.40f ? HeadFollowFilter::HeadingError(target_yaw, yaw) : 0.0f;
+	const auto target = ApplyScreenOffsets(view_orientation, -(params_.yawOffset + g_screen_yaw_offset.load()),
+			-g_screen_pitch_offset.load());
+	const auto &current = recenter_orientation_;
+	const XrQuaternionf inverse{-current.x, -current.y, -current.z, current.w};
+	const auto turn = QuatMul(inverse, target);
+	const float axis_length = std::hypot(turn.x, turn.y, turn.z);
+	const float half_angle = std::atan2(axis_length, std::fabs(turn.w));
 	XrVector3f delta{};
 	if(position_valid)
 		delta = {view.pose.position.x - recenter_position_.x, view.pose.position.y - recenter_position_.y,
 				view.pose.position.z - recenter_position_.z};
-	const float distance = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
-	const auto step = head_follow_.Advance(display_time, yaw_error, target_pitch - pitch, distance, interacting);
-	if(step.yaw != 0.0f || step.pitch != 0.0f)
-		recenter_orientation_ = QuatFromYawPitch(yaw + step.yaw, pitch + step.pitch);
+	const float distance = std::hypot(delta.x, delta.y, delta.z);
+	const auto step = head_follow_.Advance(display_time, 2.0f * half_angle, distance, interacting);
+	if(step.orientation_fraction > 0.0f)
+	{
+		// Interpolate the shortest quaternion arc, including roll and rotations near vertical.
+		const float step_half_angle = half_angle * step.orientation_fraction;
+		const float scale = std::copysign(std::sin(step_half_angle) / axis_length, turn.w);
+		auto next = QuatMul(current, {turn.x * scale, turn.y * scale, turn.z * scale,
+				std::cos(step_half_angle)});
+		if(NormalizeQuat(next))
+			recenter_orientation_ = next;
+	}
 	recenter_position_.x += delta.x * step.position_fraction;
 	recenter_position_.y += delta.y * step.position_fraction;
 	recenter_position_.z += delta.z * step.position_fraction;
@@ -4947,7 +4914,7 @@ void XrVideoSession::RenderFrame()
 		UpdateHandTracking(frame_state.predictedDisplayTime);
 	}
 
-	// ONE snapshot for every composition layer in this frame.
+	// Keep manual offsets consistent across the video and its controls.
 	const float frame_screen_yaw = g_screen_yaw_offset.load();
 	const float frame_screen_pitch = g_screen_pitch_offset.load();
 
@@ -5017,26 +4984,17 @@ void XrVideoSession::RenderFrame()
 	if(view_count_ > 0 && !views_.empty())
 	{
 		ScreenParams params;
-		XrQuaternionf recenter;
-		XrVector3f recenter_pos;
+		XrPosef audio_anchor;
 		{
 			std::lock_guard<std::mutex> lock(params_mutex_);
 			params = params_;
-			recenter = recenter_orientation_;
-			recenter_pos = recenter_position_;
+			audio_anchor = {recenter_orientation_, recenter_position_};
 		}
 		if(projection_mode_.load() > 0)
-		{
-			recenter = panorama_anchor_.orientation;
-			recenter_pos = panorama_anchor_.position;
-		}
-		const float screen_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
-		const float screen_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
-		const float cos_sp = std::cos(screen_pitch);
-		const XrVector3f center{
-			recenter_pos.x - std::sin(screen_yaw) * cos_sp * params.radius,
-			recenter_pos.y + params.heightOffset + std::sin(screen_pitch) * params.radius,
-			recenter_pos.z - std::cos(screen_yaw) * cos_sp * params.radius};
+			audio_anchor = panorama_anchor_;
+		audio_anchor.orientation = ApplyScreenOffsets(audio_anchor.orientation, params.yawOffset + frame_screen_yaw,
+				frame_screen_pitch);
+		const auto center = VideoLayerPose(audio_anchor, params.heightOffset, params.radius).position;
 
 		// A cabeca fica entre os dois olhos; usar so o esquerdo deslocaria o
 		// palco alguns centimetros para o lado, o suficiente para a imagem nao
@@ -5105,20 +5063,22 @@ void XrVideoSession::RenderFrame()
 	else
 		video_ready = video_ready && video_swapchain_ != XR_NULL_HANDLE;
 
+	// The shader may have updated the source aspect. Use that size and the same pose for all the layers.
+	ScreenParams frame_params;
+	QualityParams frame_quality;
+	XrPosef frame_screen;
+	{
+		std::lock_guard<std::mutex> lock(params_mutex_);
+		frame_params = params_;
+		frame_quality = quality_;
+		frame_screen = {ApplyScreenOffsets(recenter_orientation_, frame_params.yawOffset + frame_screen_yaw,
+				frame_screen_pitch), recenter_position_};
+	}
+
 	if(video_ready)
 	{
-		ScreenParams params;
-		QualityParams quality;
-		XrQuaternionf recenter;
-		XrVector3f recenter_pos;
-		{
-			std::lock_guard<std::mutex> lock(params_mutex_);
-			params = params_;
-			quality = quality_;
-			recenter = recenter_orientation_;
-			recenter_pos = recenter_position_;
-		}
-
+		const auto &params = frame_params;
+		const auto &quality = frame_quality;
 		// Os quatro primeiros degraus sao do compositor no caminho direto, e do
 		// shader no caminho com shader: pedir os dois somaria dois realces sobre
 		// a mesma imagem, e o degrau mais baixo sairia mais forte que o mais
@@ -5250,13 +5210,6 @@ void XrVideoSession::RenderFrame()
 		cylinder.subImage.imageRect.extent = XrExtent2Di{sub_w, sub_h};
 		cylinder.subImage.imageArrayIndex = 0;
 
-		// A tela e um arco: a pose marca o eixo do cilindro, e o arco visivel
-		// fica centrado em -Z dessa pose. Yaw da recentragem + ajuste do usuario.
-		float total_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
-		float total_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
-		float cos_pitch = std::cos(total_pitch);
-		float sin_pitch = std::sin(total_pitch);
-		cylinder.pose.orientation = QuatFromYawPitch(total_yaw, total_pitch);
 		// Curvatura separada da distancia.
 		//
 		// Com a pose na origem, o olho fica no centro do cilindro e a tela sai
@@ -5273,11 +5226,7 @@ void XrVideoSession::RenderFrame()
 		const float arc_radius = distance / curvature;
 		const float axis_back = arc_radius - distance;
 
-		cylinder.pose.position = XrVector3f{
-			recenter_pos.x + std::sin(total_yaw) * cos_pitch * axis_back,
-			recenter_pos.y + params.heightOffset - sin_pitch * axis_back,
-			recenter_pos.z + std::cos(total_yaw) * cos_pitch * axis_back
-		};
+		cylinder.pose = VideoLayerPose(frame_screen, params.heightOffset, -axis_back);
 		cylinder.radius = arc_radius;
 		// O arco tem de encolher junto com a curvatura, senao a tela cresceria
 		// ao ser aplainada: o que se quer manter e a largura aparente, nao o
@@ -5424,8 +5373,7 @@ void XrVideoSession::RenderFrame()
 			int32_t eff_w = sub_w;
 			int32_t eff_h = sub_h;
 			const auto panorama_pose = XrPosef{
-				QuatFromYawPitch(YawFromQuat(panorama_anchor_.orientation) + params.yawOffset + frame_screen_yaw,
-						PitchFromQuat(panorama_anchor_.orientation) + frame_screen_pitch),
+				ApplyScreenOffsets(panorama_anchor_.orientation, params.yawOffset + frame_screen_yaw, frame_screen_pitch),
 				panorama_anchor_.position};
 
 			if(equirect2_supported_)
@@ -5514,17 +5462,7 @@ void XrVideoSession::RenderFrame()
 
 			// A pose do cilindro marca o eixo; a do quad marca o centro da tela,
 			// entao ele precisa ser empurrado para a frente pelo raio.
-			float total_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
-			float total_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
-			float cos_pitch = std::cos(total_pitch);
-			float sin_pitch = std::sin(total_pitch);
-
-			quad.pose.orientation = QuatFromYawPitch(total_yaw, total_pitch);
-			quad.pose.position = XrVector3f{
-				recenter_pos.x - std::sin(total_yaw) * cos_pitch * params.radius,
-				recenter_pos.y + params.heightOffset + sin_pitch * params.radius,
-				recenter_pos.z - std::cos(total_yaw) * cos_pitch * params.radius
-			};
+			quad.pose = VideoLayerPose(frame_screen, params.heightOffset, params.radius);
 
 			layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&quad));
 			if(use_dual_layers)
@@ -5556,18 +5494,7 @@ void XrVideoSession::RenderFrame()
 	const XrCompositionLayerBaseHeader *settings_overlay = nullptr;
 	if(settings_visible_.load())
 	{
-		ScreenParams params;
-		XrQuaternionf recenter;
-		XrVector3f set_recenter_pos;
-		{
-			std::lock_guard<std::mutex> lock(params_mutex_);
-			params = params_;
-			recenter = recenter_orientation_;
-			set_recenter_pos = recenter_position_;
-		}
-		float total_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
-		float total_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
-		if(UpdateSettingsLayer(settings_layer, total_yaw, total_pitch, set_recenter_pos))
+		if(UpdateSettingsLayer(settings_layer, frame_screen))
 		{
 			if(image_layout_supported_)
 			{
@@ -5586,18 +5513,7 @@ void XrVideoSession::RenderFrame()
 	// first spinner frame before the frame loop starts).
 	if(hud_visible_.load() || loading_visible_.load())
 	{
-		ScreenParams params;
-		XrQuaternionf recenter;
-		XrVector3f hud_recenter_pos;
-		{
-			std::lock_guard<std::mutex> lock(params_mutex_);
-			params = params_;
-			recenter = recenter_orientation_;
-			hud_recenter_pos = recenter_position_;
-		}
-		float total_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
-		float total_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
-		if(UpdateHudLayer(hud_layer, total_yaw, total_pitch, params, hud_recenter_pos))
+		if(UpdateHudLayer(hud_layer, frame_screen, frame_params))
 		{
 			if(loading_visible_.load())
 			{
@@ -5625,18 +5541,7 @@ void XrVideoSession::RenderFrame()
 	XrCompositionLayerImageLayoutFB osd_layout{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
 	if(osd_visible_.load())
 	{
-		ScreenParams params;
-		XrQuaternionf recenter;
-		XrVector3f osd_recenter_pos;
-		{
-			std::lock_guard<std::mutex> lock(params_mutex_);
-			params = params_;
-			recenter = recenter_orientation_;
-			osd_recenter_pos = recenter_position_;
-		}
-		float total_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
-		float total_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
-		if(UpdateOsdLayer(osd_layer, total_yaw, total_pitch, params, osd_recenter_pos))
+		if(UpdateOsdLayer(osd_layer, frame_screen, frame_params))
 		{
 			if(image_layout_supported_)
 			{
@@ -5651,18 +5556,7 @@ void XrVideoSession::RenderFrame()
 	XrCompositionLayerImageLayoutFB res_layout{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
 	if(res_visible_.load())
 	{
-		ScreenParams params;
-		XrQuaternionf recenter;
-		XrVector3f res_recenter_pos;
-		{
-			std::lock_guard<std::mutex> lock(params_mutex_);
-			params = params_;
-			recenter = recenter_orientation_;
-			res_recenter_pos = recenter_position_;
-		}
-		float total_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
-		float total_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
-		if(UpdateResLayer(res_layer, total_yaw, total_pitch, params, res_recenter_pos))
+		if(UpdateResLayer(res_layer, frame_screen, frame_params))
 		{
 			if(image_layout_supported_)
 			{
@@ -5674,7 +5568,7 @@ void XrVideoSession::RenderFrame()
 	}
 
 	XrCompositionLayerQuad corner_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
-	if(UpdateCornerLayer(corner_layer))
+	if(UpdateCornerLayer(corner_layer, frame_screen, frame_params))
 	{
 		layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&corner_layer));
 	}
@@ -5695,21 +5589,10 @@ void XrVideoSession::RenderFrame()
 	// (before xrEndFrame IPC blocks) so the next frame never misses its deadline or overwrites.
 	if(danmaku_visible_.load())
 	{
-		ScreenParams params;
-		XrQuaternionf recenter;
-		XrVector3f dm_recenter_pos;
-		{
-			std::lock_guard<std::mutex> lock(params_mutex_);
-			params = params_;
-			recenter = recenter_orientation_;
-			dm_recenter_pos = recenter_position_;
-		}
-		float total_yaw = YawFromQuat(recenter) + params.yawOffset + frame_screen_yaw;
-		float total_pitch = PitchFromQuat(recenter) + frame_screen_pitch;
 		uint32_t quad_mask = 0;
 		bool stereo_cylinder = false;
 		if(UpdateDanmakuLayer(danmaku_cyl, danmaku_cyl_right, danmaku_quad, danmaku_quad_right,
-				quad_mask, stereo_cylinder, total_yaw, total_pitch, params, dm_recenter_pos))
+				quad_mask, stereo_cylinder, frame_screen, frame_params))
 		{
 			const XrCompositionLayerBaseHeader *text_layers[2];
 			size_t text_count = 0;

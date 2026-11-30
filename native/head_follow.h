@@ -9,8 +9,7 @@ namespace p5m {
 
 struct HeadFollowStep
 {
-	float yaw = 0.0f;
-	float pitch = 0.0f;
+	float orientation_fraction = 0.0f;
 	float position_fraction = 0.0f;
 };
 
@@ -23,13 +22,7 @@ public:
 		turning_ = translating_ = false;
 	}
 
-	static float HeadingError(float target, float current)
-	{
-		return std::remainder(target - current, 6.283185307f);
-	}
-
-	HeadFollowStep Advance(int64_t display_time, float yaw_error, float pitch_error,
-			float position_error, bool interacting)
+	HeadFollowStep Advance(int64_t display_time, float angle, float position_error, bool interacting)
 	{
 		const int64_t previous_frame = last_frame_;
 		last_frame_ = display_time;
@@ -44,14 +37,13 @@ public:
 
 		// Hysteresis absorbs small head movement and keeps a turn settling
 		// until the panel is close to the centre.
-		const float angle = std::hypot(yaw_error, pitch_error);
 		constexpr float degrees = 0.01745329252f;
 		turning_ = angle > (turning_ ? 0.5f : 4.0f) * degrees;
 		translating_ = position_error > (translating_ ? 0.006f : 0.025f);
 		const float blend = -std::expm1(-dt / 0.6f);
 		const float rotation = turning_ ? std::min(blend, 45.0f * degrees * dt / angle) : 0.0f;
 		const float position = translating_ ? std::min(blend, 0.65f * dt / position_error) : 0.0f;
-		return {rotation * yaw_error, rotation * pitch_error, position};
+		return {rotation, position};
 	}
 
 private:

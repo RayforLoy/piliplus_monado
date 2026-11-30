@@ -541,19 +541,17 @@ private:
 	// Devolve false quando nao ha imagem pronta para submeter neste frame.
 	bool RenderVideoThroughShader();
 	// Devolve false quando nao ha o que compor; so entao a camada e omitida.
-	// Nao recebe ScreenParams: o painel tem posicao fixa, independente da tela.
-	bool UpdateHudLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos);
-	bool UpdateSettingsLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const XrVector3f &recenter_pos);
+	bool UpdateHudLayer(XrCompositionLayerQuad &layer, const XrPosef &screen, const ScreenParams &params);
+	bool UpdateSettingsLayer(XrCompositionLayerQuad &layer, const XrPosef &screen);
 	bool CreateSettingsSwapchain();
-	bool UpdateOsdLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos);
+	bool UpdateOsdLayer(XrCompositionLayerQuad &layer, const XrPosef &screen, const ScreenParams &params);
 	bool InitResSwapchain();
-	bool UpdateResLayer(XrCompositionLayerQuad &layer, float yaw, float pitch, const ScreenParams &params, const XrVector3f &recenter_pos);
+	bool UpdateResLayer(XrCompositionLayerQuad &layer, const XrPosef &screen, const ScreenParams &params);
 	bool UpdateDanmakuLayer(XrCompositionLayerCylinderKHR &cyl, XrCompositionLayerCylinderKHR &cyl_right,
 			XrCompositionLayerQuad &quad, XrCompositionLayerQuad &quad_right, uint32_t &out_quad_mask,
-			bool &out_stereo_cylinder, float yaw, float pitch, const ScreenParams &params,
-			const XrVector3f &recenter_pos);
+			bool &out_stereo_cylinder, const XrPosef &screen, const ScreenParams &params);
 	bool UpdateCursorLayer(XrCompositionLayerQuad &layer, int slot = 0);
-	bool UpdateCornerLayer(XrCompositionLayerQuad &layer);
+	bool UpdateCornerLayer(XrCompositionLayerQuad &layer, const XrPosef &screen, const ScreenParams &params);
 	void UpdateHandTracking(XrTime display_time);
 	void PollEvents();
 	void RenderFrame();
