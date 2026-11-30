@@ -6,10 +6,12 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.SurfaceTexture;
+import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -20,11 +22,11 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import io.github.gblandro.p5m.XrBridge;
 
@@ -47,6 +49,7 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
     private static final String[] LETTERS = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm-_.@"};
     private static final String[] EDIT_KEYS = {"大小写", "空格", "删除", "提交"};
     private static final int EDIT_ROW_TOP = TOOLBAR_HEIGHT + KEY_ROW_HEIGHT * LETTERS.length;
+    private static Host host;
     private static volatile Cv10Browser active;
 
     private final Activity activity;
@@ -91,26 +94,76 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
         phoneScreen.setTextSize(16);
         phoneScreen.setGravity(Gravity.CENTER);
         phoneScreen.setText("请在头显内浏览和选片");
+        phoneScreen.setKeepScreenOn(true);
         phoneScreen.setOnTouchListener((view, event) -> true);
         ViewGroup root = activity.findViewById(android.R.id.content);
         root.addView(phoneScreen, new ViewGroup.LayoutParams(-1, -1));
         applyHeadsetViewport();
-        activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         holder.addCallback(this);
     }
 
     // Called by the packed Flutter host, on Android's main thread.
     public static void resume(Activity activity, View flutter, SurfaceView surfaceView) {
-        if (active != null && active.activity == activity) return;
-        if (active != null) active.close();
-        active = new Cv10Browser(activity, flutter, surfaceView);
-        active.handler.post(active);
+        if (host != null && host.activity == activity) return;
+        if (host != null) pause(host.activity);
+        host = new Host(activity, flutter, surfaceView);
+        host.start();
     }
 
     public static void pause(Activity activity) {
-        if (active == null || active.activity != activity) return;
-        active.close();
+        if (host == null || host.activity != activity) return;
+        Host paused = host;
+        host = null;
+        paused.stop();
+        closeActiveBrowser();
+    }
+
+    private static void closeActiveBrowser() {
+        Cv10Browser browser = active;
         active = null;
+        if (browser != null) browser.close();
+    }
+
+    private static final class Host implements DisplayManager.DisplayListener {
+        private final Activity activity;
+        private final View flutter;
+        private final SurfaceView surfaceView;
+        private final DisplayManager displays;
+        private int displayId = Display.INVALID_DISPLAY;
+
+        Host(Activity activity, View flutter, SurfaceView surfaceView) {
+            this.activity = activity;
+            this.flutter = flutter;
+            this.surfaceView = surfaceView;
+            displays = activity.getSystemService(DisplayManager.class);
+        }
+
+        void start() {
+            if (displays == null) return;
+            displays.registerDisplayListener(this, new Handler(Looper.getMainLooper()));
+            refreshDisplay();
+        }
+
+        void stop() {
+            if (displays != null) displays.unregisterDisplayListener(this);
+        }
+
+        @Override public void onDisplayAdded(int id) { refreshDisplay(); }
+        @Override public void onDisplayChanged(int id) { refreshDisplay(); }
+        @Override public void onDisplayRemoved(int id) { refreshDisplay(); }
+
+        private void refreshDisplay() {
+            if (host != this || activity.isFinishing()) return;
+            Display cv10 = Cv10Headset.findDisplay(activity);
+            int connectedId = cv10 == null ? Display.INVALID_DISPLAY : cv10.getDisplayId();
+            if (connectedId == displayId) return;
+            displayId = connectedId;
+            closeActiveBrowser();
+            if (cv10 != null) {
+                active = new Cv10Browser(activity, flutter, surfaceView);
+                active.handler.post(active);
+            }
+        }
     }
 
     public static void onHostConfigurationChanged(Activity activity) {
@@ -238,7 +291,9 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
         holder.removeCallback(this);
         stopSession();
         if (flutter.getLayoutParams() == headsetLayout) flutter.setLayoutParams(phoneLayout);
-        ((ViewGroup) phoneScreen.getParent()).removeView(phoneScreen);
+        if (phoneScreen.getParent() instanceof ViewGroup) {
+            ((ViewGroup) phoneScreen.getParent()).removeView(phoneScreen);
+        }
         hud.recycle();
     }
 
@@ -265,10 +320,11 @@ public final class Cv10Browser implements Runnable, SurfaceHolder.Callback {
                     handleInput();
                 }
             }
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | LinkageError e) {
             Log.e(TAG, "Could not show the browser in OpenXR", e);
-            stopSession();
-            phoneScreen.setText("无法启动头显画面。请在 Broker 选择 Monado CV10 后重新打开 PiliPlus。");
+            closeActiveBrowser();
+            Toast.makeText(activity, "头显启动失败，已返回手机界面。请检查 Monado CV10。",
+                    Toast.LENGTH_LONG).show();
             return;
         }
         if (active == this && !activity.isFinishing()) handler.postDelayed(this, 12);

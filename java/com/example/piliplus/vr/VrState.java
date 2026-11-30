@@ -197,7 +197,7 @@ public final class VrState {
      * so PiliPlus's ImmediateTapGestureRecognizer (which rejects > 2px move) recognizes single taps.
      */
     public static void filterTouchJitter(Activity activity, MotionEvent ev) {
-        if (ev == null) return;
+        if (ev == null || !Cv10Browser.isBrowsing(activity)) return;
         try {
             int action = ev.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {

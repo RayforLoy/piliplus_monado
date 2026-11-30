@@ -361,12 +361,6 @@ public final class VrPlayerActivity extends Activity implements Runnable {
 
         Log.i(TAG, "VrPlayerActivity created, video=" + videoW + "x" + videoH
                 + ", initializing OpenXR cinema layer (RenderPath 1 ToneMapper)");
-
-        beginInit();
-
-        isRunning = true;
-        handler.removeCallbacks(this);
-        handler.post(this);
     }
 
     private void applyWindowBrightness() {
@@ -445,6 +439,10 @@ public final class VrPlayerActivity extends Activity implements Runnable {
     private void initXr() {
         initializing = false;
         if (isFinishing()) return;
+        if (Cv10Headset.findDisplay(this) == null) {
+            exitVr();
+            return;
+        }
 
         xrSessionGen++;
         if (curtainRevealRunnable != null && handler != null) {
@@ -592,7 +590,7 @@ public final class VrPlayerActivity extends Activity implements Runnable {
     private void failInit() {
         initializing = false;
         try {
-            Toast.makeText(this, "VR 播放启动失败，正在返回头显浏览", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "VR 播放启动失败，正在返回浏览页面", Toast.LENGTH_LONG).show();
         } catch (Throwable ignored) {}
         exitVr();
     }
@@ -2775,6 +2773,10 @@ public final class VrPlayerActivity extends Activity implements Runnable {
     protected void onResume() {
         super.onResume();
         if (exited) return;
+        if (Cv10Headset.findDisplay(this) == null) {
+            exitVr();
+            return;
+        }
         VrState.vrActive = true;
         VrState.vrStarting = false;
         VrState.vrActivity = this;
@@ -2796,6 +2798,7 @@ public final class VrPlayerActivity extends Activity implements Runnable {
             attachMpvToVrSurface();
         }
 
+        if (exited) return;
         isRunning = true;
         if (handler != null) {
             handler.removeCallbacks(this);
