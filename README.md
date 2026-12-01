@@ -2,6 +2,19 @@
 
 Android arm64 播放器。CV10 外屏未就绪时，PiliPlus 直接打开手机竖屏界面，可以登录、搜索、浏览和播放视频。接好头显并识别到外屏后，当前页面切换到头显内的 OpenXR 面板。浏览时拔下头显会回到手机上的同一页面。头显内选片后默认进入影院，退出影院回到浏览页。手机屏幕显示状态，可继续使用 Monado 的手机手柄控制条。
 
+## 安装包
+
+发布包均为 ARM64（`arm64-v8a`），使用相同包名和签名。在发布页下载对应 APK，并用 `SHA256SUMS.txt` 校验。 [GitHub Releases](https://github.com/RayforLoy/piliplus_monado/releases)
+
+| 手机系统 | 安装包 | 内存页 |
+| --- | --- | --- |
+| Android 10–14（API 29 起） | `PiliPlus-CV10-rc6-arm64-android10-14.apk` | 4 KiB |
+| Android 15 及以上（API 35 起） | `PiliPlus-CV10-rc6-arm64-android15-plus.apk` | 4 KiB、16 KiB |
+
+Android 14 的 4 KiB 模拟器和 Android 15 的 16 KiB 模拟器分别通过对应 APK 的竖屏启动及 OpenXR 库加载。Android 11 模拟器能够安装兼容包，其 ARM 翻译器在启动上一版和新版的 Flutter 时均触发非法指令。Android 10/11 的 ARM 真机及本发布包的 CV10 镜片画面待验证。
+
+连接 CV10 后由 Broker 选中的 Monado CV10 提供 OpenXR 运行时。眼镜端使用体验取决于手机的 DisplayPort 输出、USB 主机模式和运行时版本。 [Fold7 与 Monado CV10 rc.9 手册](https://github.com/RayforLoy/HUAWEI_CV10_EVO/blob/3dafcf6/docs/fold7-rc9-handoff-20261129.md)
+
 ## 头显内操作
 
 同时使用手机手柄和 CF20 时，选片页与影院会分别显示运行时提供的左右手模型。按任一只手的确认键会将蓝色光束和点击交给这只手，按住拖动期间保持该手控制。松开后光束留在上次操作的手上，首次使用优先右手。单只手柄也可独立操控。
@@ -32,13 +45,14 @@ Monado 影院从首个视频帧直接开始播放。PiliPlus 采用默认音频�
 
 第一个提交保留 Quest3 11.19 分发包 Source 目录的原始内容（签名私钥除外）。归档 SHA-256 为 `0f6de4efe4e19c4c1097e6019c639e4e4a046aa4cbd946813d1dc2781c492388`。第二个提交包含 CV10 的原生渲染修改、OpenXR 发现声明和构建入口。上游说明见 [README.upstream.md](README.upstream.md)。
 
-在 Windows 安装 Python 3.11+、JDK 11+、Android SDK Platform（本次使用 API 37）、Build Tools 36.0.0 和 NDK 28.2.13676358。将 `ANDROID_HOME` 指向 SDK，需要选择其他版本时将 `ANDROID_NDK_HOME` 指向该 NDK（本次使用 r29）。用 Android Studio 生成本机开发签名（用户目录 `.android/debug.keystore`）。运行
+在 Windows 安装 Python 3.11+、JDK 17+、Android SDK Platform 37、Build Tools 36.0.0 和 NDK r28c（28.2.13676358）。将 `ANDROID_HOME` 指向 SDK。如果 NDK 装在 SDK 默认目录之外，通过 `ANDROID_NDK_HOME` 指定。默认使用本机的 `.android/debug.keystore`。设置 `CV10_ANDROID_KEYSTORE` 可使用已有的更新签名。
 
 ```powershell
-python build.py
+python build.py --android-profile android10 --output dist/PiliPlus-CV10-rc6-arm64-android10-14.apk
+python build.py --android-profile android15 --output dist/PiliPlus-CV10-rc6-arm64-android15-plus.apk
 ```
 
-产物位于 `dist/PiliPlus-CV10.apk`。脚本重新编译原生库和 `java/` 下的 VR 类，保留分发包的 Flutter 引擎与 Dart 产物，并使用 `apktool/` 中的 Flutter 壳接线。脚本完成 APK 对齐和签名验证。覆盖安装需要与已安装 APK 使用相同签名。
+脚本按所选 API 编译原生库和 `java/` 下的 VR 类，使用 `apktool/` 中的 Flutter 引擎、Dart 产物和 Activity 接线。Android 15 包使用 16 KiB 对齐的 OpenXR Loader 1.1.65 和 NDK r28c C++ 运行库。脚本检查每个 ARM64 库的 ELF 对齐，并完成 APK 对齐和签名验证。覆盖安装需要与已安装 APK 使用相同签名。 [OpenXR Loader 来源](deps/openxr_loader_16k/README.md)
 
 ## 本地构建与验证
 

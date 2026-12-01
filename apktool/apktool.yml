@@ -6,14 +6,14 @@ usesFramework:
   - 1
   tag: null
 sdkInfo:
-  minSdkVersion: 24
+  minSdkVersion: 29
   targetSdkVersion: 37
 packageInfo:
   forcedPackageId: 127
   renameManifestPackage: null
 versionInfo:
-  versionCode: 5590
-  versionName: 2.2.0-979b06418
+  versionCode: 5591
+  versionName: 2.2.0-979b06418-cv10.6
 resourcesAreCompressed: false
 sharedLibrary: false
 sparseResources: false
